@@ -1,0 +1,14 @@
+{
+  "modelVersion": "26.0.0",
+  "dependencies": {},
+  "execution": {
+    "optimizationStrategy": "performance"
+  },
+  "logging": {
+    "prefix": true
+  },
+  "debugging": {
+    "stacktrace": false
+  },
+  "nodeOptions": {}
+}

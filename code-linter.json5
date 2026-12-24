@@ -1,0 +1,15 @@
+{
+  "files": ["**/*.ets", "**/*.ts", "**/*.js"],
+  "ignore": [
+    "**/ohosTest/**/*",
+    "**/node_modules/**/*",
+    "**/hvigorfile.ts",
+    "**/oh_modules/**/*",
+    "**/build/**/*",
+    "**/.preview/**/*"
+  ],
+  "ruleSet": [
+    "plugin:@typescript-eslint/recommended"
+  ],
+  "rules": {}
+}

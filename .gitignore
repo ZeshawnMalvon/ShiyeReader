@@ -1,0 +1,31 @@
+# 构建产物
+.hvigor/
+.cxx/
+build/
+entry/build/
+entry/.cxx/
+entry/.preview/
+entry/.test/
+
+# 依赖
+oh_modules/
+node_modules/
+
+# IDE 与本地配置
+.idea/
+.vscode/
+local.properties
+*.iml
+
+# 签名 / 安装包
+*.hap
+*.hsp
+*.har
+*.p12
+*.cer
+*.p7b
+*.csr
+
+# 系统杂项
+.DS_Store
+Thumbs.db

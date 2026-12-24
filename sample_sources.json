@@ -1,0 +1,52 @@
+[
+  {
+    "bookSourceName": "示例书源（JSONPath，请替换为有合法授权的真实源）",
+    "bookSourceUrl": "https://example.com",
+    "bookSourceType": 0,
+    "enabled": false,
+    "searchUrl": "https://example.com/api/search?keyword={{key}}",
+    "ruleSearch": {
+      "bookList": "$.data.list[*]",
+      "name": "$.name",
+      "author": "$.author",
+      "bookUrl": "$.url"
+    },
+    "ruleBookInfo": {
+      "tocUrl": ""
+    },
+    "ruleToc": {
+      "chapterList": "$.data.chapters[*]",
+      "chapterName": "$.title",
+      "chapterUrl": "$.url"
+    },
+    "ruleContent": {
+      "content": "$.data.content",
+      "replaceRegex": "##<[^>]+>##"
+    }
+  },
+  {
+    "bookSourceName": "示例书源（CSS / XPath，请替换为有合法授权的真实源）",
+    "bookSourceUrl": "https://example.org",
+    "bookSourceType": 0,
+    "enabled": false,
+    "searchUrl": "https://example.org/search?q={{key}},{\"method\":\"GET\",\"headers\":{\"X-Requested-With\":\"XMLHttpRequest\"}}",
+    "ruleSearch": {
+      "bookList": ".search-result li.book",
+      "name": "a.title@text",
+      "author": ".author@text##作者[:：]?##",
+      "bookUrl": "a.title@href"
+    },
+    "ruleBookInfo": {
+      "tocUrl": "@xpath://a[contains(@class,'catalog')]/@href"
+    },
+    "ruleToc": {
+      "chapterList": "#chapter-list li",
+      "chapterName": "a@text",
+      "chapterUrl": "a@href"
+    },
+    "ruleContent": {
+      "content": "#content@html",
+      "replaceRegex": "##(?m)^\\s*(广告|本章未完)[^\\n]*$##"
+    }
+  }
+]

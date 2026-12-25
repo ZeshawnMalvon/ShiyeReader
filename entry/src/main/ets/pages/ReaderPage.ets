@@ -1318,11 +1318,26 @@ struct ReaderPage {
         .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
       }
 
+      // 菜单收起时铺一层全屏透明点击区：Transparent 模式自身响应点击但不阻塞下层
+      // ReadPageComponent 的翻页手势；点击正文任意位置都能唤出顶栏与底栏
+      if (!this.showMenu) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.Transparent)
+          .onClick(() => {
+            this.showMenu = true;
+          })
+      }
+
       if (this.showMenu) {
         Column() {
           Column()
             .width('100%')
             .layoutWeight(1)
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Block)
             .onClick(() => {
               this.closeMenu();
             })
@@ -1379,6 +1394,8 @@ struct ReaderPage {
         interactive: true,
         lightEffect: {}
       }) : undefined)
+      // 收起态是空透明容器，默认命中测试可能跳过；显式 Block 保证顶部区域点得中
+      .hitTestBehavior(this.showMenu ? HitTestMode.Default : HitTestMode.Block)
       .onClick(() => {
         this.showMenu = !this.showMenu;
         if (!this.showMenu) {

@@ -71,7 +71,7 @@ export struct BookshelfPage {
       message: `确定删除《${book.title}》及其本地缓存吗？`,
       confirm: {
         value: '删除',
-        fontColor: '#B86B4B',
+        fontColor: $r('app.color.accent'),
         action: async () => {
           await BookStore.removeBook(book.id);
           await this.reloadBooks();

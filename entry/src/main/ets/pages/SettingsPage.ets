@@ -1,6 +1,7 @@
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { BookStore } from '../common/BookStore';
 import { CrashEntry, CrashLog } from '../common/CrashLog';
+import { ImmersiveWindow } from '../common/ImmersiveWindow';
 import { SourceManager } from '../components/SourceManager';
 import { defaultReaderSettings, ReaderSettings } from '../model/Book';
 
@@ -12,6 +13,8 @@ export struct SettingsPage {
   @State crashEntries: CrashEntry[] = [];
   @State crashMessage: string = '';
   @State crashExpanded: number = -1;
+  // 全局外观模式：跟随系统 / 浅色 / 深色，由 ImmersiveWindow 写入
+  @StorageProp('themeMode') themeMode: string = 'system';
 
   aboutToAppear(): void {
     this.loadSettings();
@@ -19,6 +22,12 @@ export struct SettingsPage {
 
   private async loadSettings(): Promise<void> {
     this.settings = await BookStore.getSettings();
+    // 外观以全局状态为准：模式与当前一致时只同步实际明暗，不一致时按保存的模式重新应用
+    if (this.settings.themeMode !== this.themeMode) {
+      ImmersiveWindow.applyAppearance(this.settings.themeMode);
+    }
+    this.settings.themeMode = this.themeMode;
+    this.settings.nightMode = AppStorage.get<boolean>('appNight') ?? false;
   }
 
   private refreshSettings(): void {
@@ -26,6 +35,7 @@ export struct SettingsPage {
       fontSize: this.settings.fontSize,
       lineHeight: this.settings.lineHeight,
       nightMode: this.settings.nightMode,
+      themeMode: this.settings.themeMode,
       flipMode: this.settings.flipMode,
       themeColor: this.settings.themeColor,
       fontColor: this.settings.fontColor
@@ -33,9 +43,15 @@ export struct SettingsPage {
     this.settings = next;
   }
 
-  private async applyTheme(night: boolean): Promise<void> {
+  /** 全局外观：跟随系统 / 浅色 / 深色，整个应用一起切换；跟随系统时随系统深浅色实时变化 */
+  private async applyAppearance(mode: string): Promise<void> {
+    if (mode === this.themeMode) {
+      return;
+    }
+    this.settings.themeMode = mode;
+    const night: boolean = ImmersiveWindow.applyAppearance(mode);
     this.settings.nightMode = night;
-    this.settings.themeColor = night ? 'rgba(28, 28, 30, 1)' : 'rgba(245, 239, 227, 1)';
+    this.settings.themeColor = night ? '#1C1C1E' : '#FFFFFF';
     this.settings.fontColor = night ? '#C8C6C0' : '#24221F';
     await BookStore.saveSettings(this.settings);
     this.refreshSettings();
@@ -48,8 +64,12 @@ export struct SettingsPage {
     this.refreshSettings();
   }
 
-  private async updateLineHeight(value: number): Promise<void> {
-    this.settings.lineHeight = value;
+  private async updateLineHeight(delta: number): Promise<void> {
+    const next: number = Math.min(2.6, Math.max(1.2, Math.round((this.settings.lineHeight + delta) * 100) / 100));
+    if (next === this.settings.lineHeight) {
+      return;
+    }
+    this.settings.lineHeight = next;
     await BookStore.saveSettings(this.settings);
     this.refreshSettings();
   }
@@ -62,6 +82,7 @@ export struct SettingsPage {
 
   private async resetSettings(): Promise<void> {
     this.settings = defaultReaderSettings();
+    this.settings.nightMode = ImmersiveWindow.applyAppearance(this.settings.themeMode);
     await BookStore.saveSettings(this.settings);
     this.prefMessage = '已恢复默认阅读设置';
   }
@@ -102,6 +123,48 @@ export struct SettingsPage {
     } catch (err) {
       this.prefMessage = '清理缓存失败';
     }
+  }
+
+  /** 全应用外观：默认跟随系统深浅色，也可固定浅色或深色；书架、发现、设置、阅读页一起切换 */
+  @Builder
+  themeCard(): void {
+    Column({ space: 12 }) {
+      Column({ space: 4 }) {
+        Text('外观')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text('默认跟随系统深色模式实时切换；也可固定为浅色或深色')
+          .fontSize(11)
+          .fontColor($r('app.color.text_secondary'))
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Row({ space: 8 }) {
+        this.themeOption('跟随系统', 'system')
+        this.themeOption('浅色', 'light')
+        this.themeOption('深色', 'dark')
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(10)
+    .backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
+  themeOption(label: string, mode: string): void {
+    Button(label)
+      .layoutWeight(1)
+      .height(34)
+      .fontSize(13)
+      .backgroundColor(this.themeMode === mode ? $r('app.color.primary') : $r('app.color.divider'))
+      .fontColor(this.themeMode === mode ? $r('app.color.on_primary') : $r('app.color.text_primary'))
+      .onClick(() => {
+        this.applyAppearance(mode);
+      })
   }
 
   @Builder
@@ -200,41 +263,29 @@ export struct SettingsPage {
           .fontSize(14)
           .fontColor($r('app.color.text_secondary'))
         Row({ space: 10 }) {
-          ForEach([1.6, 1.9, 2.2], (value: number) => {
-            Button(`${value}`)
-              .layoutWeight(1)
-              .height(36)
-              .fontSize(13)
-              .backgroundColor(this.settings.lineHeight === value ? $r('app.color.primary') : $r('app.color.divider'))
-              .fontColor(this.settings.lineHeight === value ? '#FFFFFF' : $r('app.color.text_primary'))
-              .onClick(() => {
-                this.updateLineHeight(value);
-              })
-          }, (value: number) => `${value}`)
+          Button('-')
+            .width(40)
+            .height(36)
+            .backgroundColor($r('app.color.divider'))
+            .fontColor($r('app.color.text_primary'))
+            .onClick(() => {
+              this.updateLineHeight(-0.05);
+            })
+          Text(this.settings.lineHeight.toFixed(2))
+            .fontSize(16)
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+            .fontColor($r('app.color.text_primary'))
+          Button('+')
+            .width(40)
+            .height(36)
+            .backgroundColor($r('app.color.divider'))
+            .fontColor($r('app.color.text_primary'))
+            .onClick(() => {
+              this.updateLineHeight(0.05);
+            })
         }
         .width('100%')
-      }
-      .width('100%')
-      .padding(16)
-      .borderRadius(10)
-      .backgroundColor($r('app.color.surface'))
-
-      Row() {
-        Column() {
-          Text('夜间模式')
-            .fontSize(15)
-            .fontColor($r('app.color.text_primary'))
-          Text('阅读页默认使用深色背景')
-            .fontSize(11)
-            .fontColor($r('app.color.text_secondary'))
-            .margin({ top: 4 })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.settings.nightMode })
-          .onChange((isOn: boolean) => {
-            this.applyTheme(isOn);
-          })
       }
       .width('100%')
       .padding(16)
@@ -251,7 +302,7 @@ export struct SettingsPage {
             .height(36)
             .fontSize(13)
             .backgroundColor(this.settings.flipMode === '0' ? $r('app.color.primary') : $r('app.color.divider'))
-            .fontColor(this.settings.flipMode === '0' ? '#FFFFFF' : $r('app.color.text_primary'))
+            .fontColor(this.settings.flipMode === '0' ? $r('app.color.on_primary') : $r('app.color.text_primary'))
             .onClick(() => {
               this.updateFlipMode('0');
             })
@@ -260,9 +311,18 @@ export struct SettingsPage {
             .height(36)
             .fontSize(13)
             .backgroundColor(this.settings.flipMode === '1' ? $r('app.color.primary') : $r('app.color.divider'))
-            .fontColor(this.settings.flipMode === '1' ? '#FFFFFF' : $r('app.color.text_primary'))
+            .fontColor(this.settings.flipMode === '1' ? $r('app.color.on_primary') : $r('app.color.text_primary'))
             .onClick(() => {
               this.updateFlipMode('1');
+            })
+          Button('滚动')
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(13)
+            .backgroundColor(this.settings.flipMode === '2' ? $r('app.color.primary') : $r('app.color.divider'))
+            .fontColor(this.settings.flipMode === '2' ? $r('app.color.on_primary') : $r('app.color.text_primary'))
+            .onClick(() => {
+              this.updateFlipMode('2');
             })
         }
         .width('100%')
@@ -272,7 +332,7 @@ export struct SettingsPage {
       .borderRadius(10)
       .backgroundColor($r('app.color.surface'))
 
-      Text('阅读页菜单中也可调整字号、行距、翻页与夜间模式，修改后会保存为默认值。')
+      Text('阅读页菜单中也可调整字号、行距与翻页方式，修改后会保存为默认值；外观（跟随系统/浅色/深色）在设置首页切换。')
         .fontSize(11)
         .fontColor($r('app.color.text_secondary'))
         .padding({ left: 4, right: 4, bottom: 24 })
@@ -316,7 +376,7 @@ export struct SettingsPage {
         Text('恢复默认阅读设置')
           .fontSize(15)
           .fontColor($r('app.color.text_primary'))
-        Text('将字号、行距、翻页方式和夜间模式重置为初始值')
+        Text('将字号、行距、翻页方式和外观重置为初始值')
           .fontSize(11)
           .fontColor($r('app.color.text_secondary'))
         Button('恢复默认')
@@ -478,10 +538,15 @@ export struct SettingsPage {
           .width('100%')
           .padding({ left: 20, top: 18, bottom: 16 })
 
+        Column() {
+          this.themeCard()
+        }
+        .padding({ left: 20, right: 20, bottom: 12 })
+
         Scroll() {
           Column({ space: 12 }) {
             this.entryItem('书源管理', '导入 Legado 书源、启停与规则兼容性说明', 'sources')
-            this.entryItem('阅读设置', '默认字号、行距、夜间模式与翻页方式', 'reading')
+            this.entryItem('阅读设置', '默认字号、行距与翻页方式', 'reading')
             this.entryItem('偏好设置', '缓存清理、恢复默认与关于', 'preferences')
             this.entryItem('崩溃日志', '查看捕获到的运行时异常与堆栈，便于排查闪退', 'crash')
           }

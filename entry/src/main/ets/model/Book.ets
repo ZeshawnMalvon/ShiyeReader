@@ -39,6 +39,8 @@ export interface ReaderSettings {
   fontSize: number;
   lineHeight: number;
   nightMode: boolean;
+  /** 外观模式：'system' 跟随系统，'light' 固定浅色，'dark' 固定深色；旧数据缺省按 system 处理 */
+  themeMode: string;
   flipMode: string; // '0' 仿真翻页，'1' 横滑翻页
   themeColor: string;
   fontColor: string;
@@ -56,6 +58,9 @@ export interface LegadoRuleSearch {
   intro?: string;
   coverUrl?: string;
 }
+
+/** Legado 书源规则：发现页列表（缺省时回退到 ruleSearch） */
+export type LegadoRuleExplore = LegadoRuleSearch;
 
 /** Legado 书源规则：详情页 */
 export interface LegadoRuleBookInfo {
@@ -112,6 +117,7 @@ export interface BookSource {
   customOrder?: number;
   lastUpdateTime?: number;
   ruleSearch: LegadoRuleSearch;
+  ruleExplore?: LegadoRuleExplore;
   ruleBookInfo: LegadoRuleBookInfo;
   ruleToc: LegadoRuleToc;
   ruleContent: LegadoRuleContent;
@@ -139,6 +145,16 @@ export interface SourceCheckResult {
   ok: boolean;
   stage: string; // config | search | catalog | content | done
   detail: string;
+}
+
+/** 书源发现页里的一个分类入口 */
+export interface ExploreCategory {
+  id: string;
+  title: string;
+  url: string;
+  group: string;
+  sourceId: string;
+  sourceName: string;
 }
 
 export interface SourceCheckState {
@@ -170,6 +186,7 @@ export function withCheckState(source: BookSource, state: SourceCheckState | und
     customOrder: source.customOrder,
     lastUpdateTime: source.lastUpdateTime,
     ruleSearch: source.ruleSearch,
+    ruleExplore: source.ruleExplore,
     ruleBookInfo: source.ruleBookInfo,
     ruleToc: source.ruleToc,
     ruleContent: source.ruleContent,
@@ -182,8 +199,9 @@ export function defaultReaderSettings(): ReaderSettings {
     fontSize: 18,
     lineHeight: 1.9,
     nightMode: false,
+    themeMode: 'system',
     flipMode: '0',
-    themeColor: 'rgba(245, 239, 227, 1)',
+    themeColor: '#FFFFFF',
     fontColor: '#24221F'
   };
 }

@@ -1,7 +1,9 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BookSource, ChapterItem, SearchResult, SourceCheckResult } from '../model/Book';
+import {
+  BookSource, ChapterItem, ExploreCategory, LegadoRuleSearch, SearchResult, SourceCheckResult
+} from '../model/Book';
 import { LegadoDom } from './LegadoDom';
 import { GuangyuAdapter } from './GuangyuAdapter';
 import { LegadoRule, RuleInput, RuleItem, RuleVars, UrlRequest } from './LegadoRule';
@@ -203,6 +205,112 @@ export class SourceEngine {
         continue;
       }
       const coverRule: string = source.ruleSearch.coverUrl ?? '';
+      const coverRaw: string = coverRule.trim().length > 0
+        ? SourceEngine.first(LegadoRule.evalField(coverRule, itemInput, vars)).trim()
+        : '';
+      results.push({
+        title: LegadoDom.stripTags(title).trim(),
+        author: LegadoDom.stripTags(author).trim(),
+        catalogUrl: SourceEngine.resolveUrl(fetched.url, bookUrl),
+        sourceId: source.id,
+        sourceName: source.bookSourceName,
+        coverUrl: coverRaw.length > 0 ? SourceEngine.resolveUrl(fetched.url, coverRaw) : ''
+      });
+    }
+    return results;
+  }
+
+  /**
+   * 解析书源的发现页分类。Legado exploreUrl 为换行分隔的「标题::URL」，
+   * 部分书源用 JSON 数组；光遇聚合等直连书源由适配器自行拉取分类。
+   */
+  static async exploreCategories(source: BookSource): Promise<ExploreCategory[]> {
+    if (GuangyuAdapter.isGuangyu(source)) {
+      return GuangyuAdapter.exploreCategories(source);
+    }
+    const raw: string = (source.exploreUrl ?? '').trim();
+    if (raw.length === 0 || LegadoRule.hasJs(raw)) {
+      return [];
+    }
+    const pairs: string[] = [];
+    if (raw.startsWith('[')) {
+      try {
+        const arr: Object[] = JSON.parse(raw) as Object[];
+        for (let i: number = 0; i < arr.length; i++) {
+          const rec: Record<string, Object> = arr[i] as Record<string, Object>;
+          const title: string = typeof rec['title'] === 'string' ? rec['title'] as string : '';
+          const url: string = typeof rec['url'] === 'string' ? rec['url'] as string : '';
+          pairs.push(`${title}::${url}`);
+        }
+      } catch (err) {
+        return [];
+      }
+    } else {
+      const lines: string[] = raw.split(/\r?\n/);
+      for (let i: number = 0; i < lines.length; i++) {
+        pairs.push(lines[i]);
+      }
+    }
+    const out: ExploreCategory[] = [];
+    for (let i: number = 0; i < pairs.length; i++) {
+      const line: string = pairs[i].trim();
+      if (line.length === 0 || line.startsWith('#')) {
+        continue;
+      }
+      const idx: number = line.indexOf('::');
+      if (idx <= 0) {
+        continue;
+      }
+      const title: string = line.substring(0, idx).trim();
+      const url: string = line.substring(idx + 2).trim();
+      if (title.length === 0 || url.length === 0 || LegadoRule.hasJs(url)) {
+        continue;
+      }
+      out.push({
+        id: `${source.id}::${out.length}`,
+        title: title,
+        url: url,
+        group: '',
+        sourceId: source.id,
+        sourceName: source.bookSourceName
+      });
+    }
+    return out;
+  }
+
+  /** 加载发现分类书单：优先 ruleExplore，缺省回退 ruleSearch，分页变量 {{page}} 由规则引擎填充 */
+  static async explore(
+    source: BookSource,
+    url: string,
+    page: number = 1,
+    timeoutMs: number = 20000
+  ): Promise<SearchResult[]> {
+    if (GuangyuAdapter.isGuangyu(source)) {
+      return GuangyuAdapter.explore(source, url, page, timeoutMs);
+    }
+    const rules: LegadoRuleSearch = source.ruleExplore !== undefined &&
+      (source.ruleExplore.bookList ?? '').trim().length > 0
+      ? source.ruleExplore
+      : source.ruleSearch;
+    const listRule: string = rules.bookList ?? '';
+    if (listRule.trim().length === 0 || LegadoRule.hasJs(listRule)) {
+      return [];
+    }
+    const vars: RuleVars = LegadoRule.newVars();
+    vars.values['page'] = `${page}`;
+    vars.values['baseUrl'] = source.bookSourceUrl ?? '';
+    const fetched: Fetched = await SourceEngine.fetchBySpec(url, source, vars, timeoutMs);
+    const items: RuleItem[] = LegadoRule.evalList(listRule, fetched.text, vars);
+    const results: SearchResult[] = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const itemInput: RuleInput = RuleInput.of('', items[i]);
+      const title: string = SourceEngine.first(LegadoRule.evalField(rules.name, itemInput, vars));
+      const author: string = SourceEngine.first(LegadoRule.evalField(rules.author, itemInput, vars));
+      const bookUrl: string = SourceEngine.first(LegadoRule.evalField(rules.bookUrl, itemInput, vars));
+      if (title.length === 0 || bookUrl.length === 0) {
+        continue;
+      }
+      const coverRule: string = rules.coverUrl ?? '';
       const coverRaw: string = coverRule.trim().length > 0
         ? SourceEngine.first(LegadoRule.evalField(coverRule, itemInput, vars)).trim()
         : '';

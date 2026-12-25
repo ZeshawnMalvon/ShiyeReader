@@ -70,7 +70,7 @@ export class TtsSpeaker {
           style: 'interaction-broadcast'
         };
         textToSpeech.downloadVoice(params, (err: BusinessError, resp: textToSpeech.DownloadResponse) => {
-          if (err) {
+          if (err && err.code !== 0) {
             hilog.warn(0x0000, TAG, 'downloadVoice failed: %{public}s', `${err.code}`);
             done(false);
             return;

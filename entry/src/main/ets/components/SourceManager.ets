@@ -365,7 +365,7 @@ export struct SourceManager {
               .backgroundColor(this.checkSummary.length > 0 && !this.checkingAll
                 ? (this.checkAllOk ? $r('app.color.success') : $r('app.color.accent'))
                 : $r('app.color.primary'))
-              .fontColor('#FFFFFF')
+              .fontColor($r('app.color.on_primary'))
               .enabled(!this.checkingAll && this.checkingId.length === 0 && this.sources.length > 0)
               .onClick(() => {
                 this.checkAll();
@@ -421,7 +421,7 @@ export struct SourceManager {
                     : (source.checkState?.result !== undefined
                       ? $r('app.color.accent') : $r('app.color.divider')))
                   .fontColor(source.checkState?.result !== undefined
-                    ? '#FFFFFF' : $r('app.color.text_primary'))
+                    ? $r('app.color.on_primary') : $r('app.color.text_primary'))
                   .enabled(this.checkingId.length === 0)
                   .onClick(() => {
                     this.checkOne(source);

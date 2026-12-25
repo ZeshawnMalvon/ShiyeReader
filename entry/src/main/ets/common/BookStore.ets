@@ -7,7 +7,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bookParser } from '@kit.ReaderKit';
 import {
   BookItem, BookSource, BookSourceType, ChapterItem, COVER_COLORS,
-  LegadoRuleBookInfo, LegadoRuleContent, LegadoRuleSearch, LegadoRuleToc,
+  LegadoRuleBookInfo, LegadoRuleContent, LegadoRuleExplore, LegadoRuleSearch, LegadoRuleToc,
   ReaderSettings, SourceImportResult, createBookId, defaultReaderSettings, emptyProgress, withCheckState
 } from '../model/Book';
 import { LegadoRule } from './LegadoRule';
@@ -28,6 +28,7 @@ export class BookStore {
   private static context: common.UIAbilityContext | null = null;
   private static store: preferences.Preferences | null = null;
   private static initPromise: Promise<void> | null = null;
+  private static checkedTxtKeys: Set<string> = new Set<string>();
 
   static init(context: common.UIAbilityContext): Promise<void> {
     BookStore.context = context;
@@ -429,9 +430,14 @@ export class BookStore {
     const contentRec: Record<string, Object> = isLegacy
       ? BookStore.asRuleObject(item['content'])
       : BookStore.asRuleObject(item['ruleContent']);
+    let exploreRec: Record<string, Object> = {};
+    if (!isLegacy) {
+      exploreRec = BookStore.asRuleObject(item['ruleExplore']);
+    }
 
     let searchUrl: string = BookStore.strField(item, 'searchUrl');
     const ruleSearch: LegadoRuleSearch = {};
+    const ruleExplore: LegadoRuleExplore = {};
     const ruleBookInfo: LegadoRuleBookInfo = {};
     const ruleToc: LegadoRuleToc = {};
     const ruleContent: LegadoRuleContent = {};
@@ -460,6 +466,15 @@ export class BookStore {
       ruleSearch.lastChapter = BookStore.strField(searchRec, 'lastChapter');
       ruleSearch.intro = BookStore.strField(searchRec, 'intro');
       ruleSearch.coverUrl = BookStore.strField(searchRec, 'coverUrl');
+      ruleExplore.bookList = BookStore.strField(exploreRec, 'bookList');
+      ruleExplore.name = BookStore.strField(exploreRec, 'name');
+      ruleExplore.author = BookStore.strField(exploreRec, 'author');
+      ruleExplore.bookUrl = BookStore.strField(exploreRec, 'bookUrl');
+      ruleExplore.kind = BookStore.strField(exploreRec, 'kind');
+      ruleExplore.wordCount = BookStore.strField(exploreRec, 'wordCount');
+      ruleExplore.lastChapter = BookStore.strField(exploreRec, 'lastChapter');
+      ruleExplore.intro = BookStore.strField(exploreRec, 'intro');
+      ruleExplore.coverUrl = BookStore.strField(exploreRec, 'coverUrl');
       ruleBookInfo.name = BookStore.strField(bookInfoRec, 'name');
       ruleBookInfo.author = BookStore.strField(bookInfoRec, 'author');
       ruleBookInfo.tocUrl = BookStore.strField(bookInfoRec, 'tocUrl');
@@ -504,6 +519,7 @@ export class BookStore {
       customOrder: BookStore.numField(item, 'customOrder', 0),
       lastUpdateTime: BookStore.numField(item, 'lastUpdateTime', 0),
       ruleSearch: ruleSearch,
+      ruleExplore: ruleExplore,
       ruleBookInfo: ruleBookInfo,
       ruleToc: ruleToc,
       ruleContent: ruleContent
@@ -588,12 +604,40 @@ export class BookStore {
     return { added: added, updated: updated, skipped: skipped, jsSkipped: jsSkipped };
   }
 
+  /**
+   * 同步读取外观模式（供 EntryAbility 在创建窗口内容前决定首帧明暗与色彩模式）。
+   * 旧版本只有手动夜间开关：开过夜的迁移为固定深色，否则升级为「跟随系统」。
+   */
+  static readThemeModeSync(context: common.Context): string {
+    try {
+      const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: STORE_NAME });
+      const raw: string = store.getSync(KEY_SETTINGS, '') as string;
+      if (typeof raw === 'string' && raw.length > 0) {
+        const parsed: ReaderSettings = JSON.parse(raw) as ReaderSettings;
+        return BookStore.normalizeThemeMode(parsed);
+      }
+    } catch (err) {
+      hilog.warn(0x0000, TAG, 'readThemeModeSync failed');
+    }
+    return 'system';
+  }
+
+  private static normalizeThemeMode(settings: ReaderSettings): string {
+    const mode: string = settings.themeMode;
+    if (typeof mode === 'string' && (mode === 'system' || mode === 'light' || mode === 'dark')) {
+      return mode;
+    }
+    return settings.nightMode === true ? 'dark' : 'system';
+  }
+
   static async getSettings(): Promise<ReaderSettings> {
     const store: preferences.Preferences = await BookStore.ensureReady();
     try {
       const raw: string = await store.get(KEY_SETTINGS, '') as string;
       if (raw.length > 0) {
-        return JSON.parse(raw) as ReaderSettings;
+        const parsed: ReaderSettings = JSON.parse(raw) as ReaderSettings;
+        parsed.themeMode = BookStore.normalizeThemeMode(parsed);
+        return parsed;
       }
     } catch (err) {
       hilog.warn(0x0000, TAG, 'getSettings failed, use default');
@@ -698,7 +742,44 @@ export class BookStore {
    * Reader Kit 的 TXT 解析固定按 UTF-8 读取，GBK/GB18030/UTF-16 编码的中文小说会乱码。
    * 导入时先检测编码并统一转码为无 BOM 的 UTF-8；无法识别时保留原始字节，避免破坏文件。
    */
+  /** 只读取文件头部有限字节，用于快速判断编码，避免每次打开整本解码阻塞 UI */
+  private static readHeadBytes(path: string, limit: number): Uint8Array {
+    let file: fs.File | null = null;
+    try {
+      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const buf: ArrayBuffer = new ArrayBuffer(limit);
+      const n: number = fs.readSync(file.fd, buf);
+      return n > 0 ? new Uint8Array(buf, 0, n) : new Uint8Array(0);
+    } catch (err) {
+      return new Uint8Array(0);
+    } finally {
+      if (file !== null) {
+        try {
+          fs.closeSync(file.fd);
+        } catch (closeErr) {
+          // 忽略关闭失败
+        }
+      }
+    }
+  }
+
+  /** 采样检测编码：UTF-8 无 BOM 时无需重写，直接交给排版引擎 */
+  private static probeTxtEncoding(path: string): DecodedTxt | null {
+    const head: Uint8Array = BookStore.readHeadBytes(path, 64 * 1024);
+    if (head.length === 0) {
+      return null;
+    }
+    // 末尾回退最多 3 字节，避免截断多字节字符导致严格 UTF-8 误判
+    const usable: number = Math.max(0, head.length - 3);
+    return BookStore.decodeTxtBytes(head.subarray(0, usable));
+  }
+
   private static async importTxtAsUtf8(srcUri: string, destPath: string): Promise<void> {
+    const probe: DecodedTxt | null = BookStore.probeTxtEncoding(srcUri);
+    if (probe !== null && !probe.needRewrite) {
+      await BookStore.copyFile(srcUri, destPath);
+      return;
+    }
     let src: fs.File | null = null;
     let text: string | null = null;
     const CHUNK: number = 64 * 1024;
@@ -758,8 +839,32 @@ export class BookStore {
     }
   }
 
-  /** 打开本地 TXT 前确保文件为 UTF-8，用于修复旧版本导入的 GBK 书籍 */
-  static async ensureTxtUtf8(filePath: string): Promise<void> {
+  /**
+   * 打开本地 TXT 前确保文件为 UTF-8，仅修复旧版本导入的 GBK / BOM 书籍。
+   * 已检查过的书标记后跳过；UTF-8 文件只采样 64KB，避免整本解码拖慢排版。
+   */
+  static async ensureTxtUtf8(filePath: string, bookId: string): Promise<void> {
+    const key: string = `txt_utf8_checked_${bookId}`;
+    if (bookId.length === 0 || BookStore.checkedTxtKeys.has(key) || await BookStore.getKV(key, '0') === '1') {
+      if (bookId.length > 0) {
+        BookStore.checkedTxtKeys.add(key);
+      }
+      return;
+    }
+    const probe: DecodedTxt | null = BookStore.probeTxtEncoding(filePath);
+    if (probe === null || !probe.needRewrite) {
+      BookStore.checkedTxtKeys.add(key);
+      await BookStore.setKV(key, '1');
+      return;
+    }
+    if (await BookStore.rewriteTxtAsUtf8(filePath)) {
+      BookStore.checkedTxtKeys.add(key);
+      await BookStore.setKV(key, '1');
+    }
+  }
+
+  /** 整本重编码为无 BOM UTF-8，仅用于确认是 GBK / BOM 的旧书 */
+  private static async rewriteTxtAsUtf8(filePath: string): Promise<boolean> {
     let file: fs.File | null = null;
     let bytes: Uint8Array = new Uint8Array(0);
     const CHUNK: number = 64 * 1024;
@@ -784,7 +889,7 @@ export class BookStore {
       }
     } catch (err) {
       hilog.warn(0x0000, TAG, 'read txt for encoding check failed');
-      return;
+      return false;
     } finally {
       if (file !== null) {
         try {
@@ -796,14 +901,16 @@ export class BookStore {
     }
     const decoded: DecodedTxt | null = BookStore.decodeTxtBytes(bytes);
     if (decoded === null || !decoded.needRewrite) {
-      return;
+      return false;
     }
     let dst: fs.File | null = null;
     try {
       dst = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       fs.writeSync(dst.fd, decoded.text);
+      return true;
     } catch (err) {
       hilog.warn(0x0000, TAG, 'rewrite txt to utf8 failed');
+      return false;
     } finally {
       if (dst !== null) {
         try {

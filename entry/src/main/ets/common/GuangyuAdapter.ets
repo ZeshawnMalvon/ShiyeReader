@@ -1,7 +1,8 @@
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BookSource, ChapterItem, SearchResult, SourceCheckResult } from '../model/Book';
+import { BookSource, ChapterItem, ExploreCategory, SearchResult, SourceCheckResult } from '../model/Book';
 import { BookStore } from './BookStore';
+import { LegadoRule, UrlRequest } from './LegadoRule';
 
 const TAG: string = 'ShiyueGuangyu';
 
@@ -74,6 +75,17 @@ interface GySearchResp {
   code?: number;
   msg?: string;
   data?: GySearchItem[];
+}
+
+interface GyStyleItem {
+  title?: string;
+  url?: string;
+}
+
+interface GyStyleResp {
+  code?: number;
+  msg?: string;
+  data?: GyStyleItem[];
 }
 
 interface GyTocItem {
@@ -280,7 +292,11 @@ export class GuangyuAdapter {
     if ((resp.code ?? 0) !== 0) {
       throw new Error(`搜索失败：${resp.msg ?? '服务端返回错误'}`);
     }
-    const list: GySearchItem[] = resp.data ?? [];
+    return GuangyuAdapter.toResults(resp.data ?? [], source);
+  }
+
+  /** 搜索与发现页返回同一套书单结构，统一转换成 SearchResult（catalogUrl 为 gy://b/ 内部引用） */
+  private static toResults(list: GySearchItem[], source: BookSource): SearchResult[] {
     const results: SearchResult[] = [];
     for (let i: number = 0; i < list.length; i++) {
       const item: GySearchItem = list[i];
@@ -302,6 +318,87 @@ export class GuangyuAdapter {
       });
     }
     return results;
+  }
+
+  /** 发现页分类来自 /discovestyle，url 为空的条目是分组标题 / 提示，过滤后按分组聚合 */
+  static async exploreCategories(source: BookSource): Promise<ExploreCategory[]> {
+    const path: string = `/discovestyle?source=${encodeURIComponent(GY_DEFAULT_SOURCE)}` +
+      `&source_type=${encodeURIComponent('男频')}&tab=${encodeURIComponent(GY_DEFAULT_TAB)}`;
+    const raw: string = await GuangyuAdapter.api(path, 'GET', '', 20000);
+    let resp: GyStyleResp;
+    try {
+      resp = JSON.parse(raw) as GyStyleResp;
+    } catch (err) {
+      throw new Error('发现样式接口返回非 JSON');
+    }
+    if ((resp.code ?? 0) !== 0) {
+      throw new Error(`发现分类加载失败：${resp.msg ?? '服务端返回错误'}`);
+    }
+    const list: GyStyleItem[] = resp.data ?? [];
+    const out: ExploreCategory[] = [];
+    let group: string = '';
+    for (let i: number = 0; i < list.length; i++) {
+      const title: string = (list[i].title ?? '').trim();
+      const url: string = (list[i].url ?? '').trim();
+      if (title.length === 0) {
+        continue;
+      }
+      if (url.length === 0) {
+        if (title.indexOf('点击登录') >= 0 || title.indexOf('长按刷新') >= 0 ||
+          title.indexOf('当前为') >= 0) {
+          continue;
+        }
+        group = title.replace(/[°・*☆.]/g, '').trim();
+        continue;
+      }
+      if (url.indexOf('java.') >= 0 || url.indexOf('<js>') >= 0) {
+        continue;
+      }
+      out.push({
+        id: `${source.id}::${out.length}`,
+        title: title,
+        url: url,
+        group: group,
+        sourceId: source.id,
+        sourceName: source.bookSourceName
+      });
+    }
+    return out;
+  }
+
+  /** 发现分类书单：分类 URL 常为绝对 http 地址且含 {{page}}，转成 path 后走 https 多线路 */
+  static async explore(
+    source: BookSource,
+    url: string,
+    page: number = 1,
+    timeoutMs: number = 20000
+  ): Promise<SearchResult[]> {
+    await GuangyuAdapter.ensureToken();
+    const vars = LegadoRule.newVars();
+    vars.values['page'] = `${page}`;
+    vars.values['baseUrl'] = GY_HOSTS[0];
+    const opt: UrlRequest = LegadoRule.parseUrl(url, vars);
+    const raw: string = await GuangyuAdapter.api(
+      GuangyuAdapter.toPath(opt.url), opt.method, opt.body, Math.max(timeoutMs, 20000)
+    );
+    let resp: GySearchResp;
+    try {
+      resp = JSON.parse(raw) as GySearchResp;
+    } catch (err) {
+      throw new Error('发现接口返回非 JSON');
+    }
+    if ((resp.code ?? 0) !== 0) {
+      throw new Error(`发现页加载失败：${resp.msg ?? '服务端返回错误'}`);
+    }
+    return GuangyuAdapter.toResults(resp.data ?? [], source);
+  }
+
+  private static toPath(url: string): string {
+    const match: RegExpExecArray | null = /^https?:\/\/[^/]+(\/.*)$/.exec(url);
+    if (match !== null) {
+      return match[1];
+    }
+    return url.startsWith('/') ? url : `/${url}`;
   }
 
   /** 封面可能为空、协议相对或站内相对路径，统一成可加载的绝对地址 */

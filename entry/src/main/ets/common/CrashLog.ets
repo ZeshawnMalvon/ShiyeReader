@@ -6,7 +6,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 const TAG: string = 'ShiyueCrash';
 const FILE_NAME: string = 'crash.log';
 const MAX_BYTES: number = 128 * 1024;
-const KEEP_LINES: number = 40;
+const KEEP_LINES: number = 200;
 const MAX_MESSAGE: number = 600;
 const MAX_STACK: number = 8000;
 
@@ -44,6 +44,7 @@ export class CrashLog {
     }
     CrashLog.installed = true;
     CrashLog.filePath = `${context.filesDir}/${FILE_NAME}`;
+    CrashLog.purgeFalseStartup();
     try {
       errorManager.on('error', crashObserver);
     } catch (err) {
@@ -151,6 +152,44 @@ export class CrashLog {
       return raw.split('\n').filter((line: string) => line.trim().length > 0);
     } catch (err) {
       return [];
+    }
+  }
+
+  /** 清理旧版本把 loadContent 成功回调（code 0）误记为启动失败的历史条目 */
+  private static purgeFalseStartup(): void {
+    const lines: string[] = CrashLog.readLines();
+    if (lines.length === 0) {
+      return;
+    }
+    const kept: string[] = [];
+    let changed: boolean = false;
+    for (let i: number = 0; i < lines.length; i++) {
+      const line: string = lines[i];
+      try {
+        const parsed: CrashEntry = JSON.parse(line) as CrashEntry;
+        if (parsed && parsed.source === '启动失败' && typeof parsed.message === 'string' &&
+            parsed.message.indexOf('loadContent:') === 0 && parsed.message.indexOf('(code 0)') >= 0) {
+          changed = true;
+          continue;
+        }
+      } catch (err) {
+        // 损坏行保留，不擅自丢弃
+      }
+      kept.push(line);
+    }
+    if (!changed) {
+      return;
+    }
+    try {
+      const content: string = kept.length > 0 ? `${kept.join('\n')}\n` : '';
+      const file = fs.openSync(CrashLog.filePath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, content);
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch (err) {
+      hilog.warn(0x0000, TAG, 'purge false startup failed');
     }
   }
 

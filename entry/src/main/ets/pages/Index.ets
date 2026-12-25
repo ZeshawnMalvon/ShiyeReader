@@ -7,15 +7,19 @@ import { SettingsPage } from './SettingsPage';
 @Component
 struct Index {
   @State currentIndex: number = 0;
+  @StorageProp('statusBarVp') statusBarVp: number = 0;
+  @StorageProp('navIndicatorVp') navIndicatorVp: number = 0;
+  // 全局夜间主题：底栏图标切到浅色版本，保证深色玻璃上清晰可见
+  @StorageProp('appNight') appNight: boolean = false;
 
   @Builder
-  tabItem(index: number, label: string): void {
+  tabItem(index: number, icon: Resource, iconDark: Resource): void {
     Column({ space: 4 }) {
-      Text(label)
-        .fontSize(15)
-        .fontWeight(this.currentIndex === index ? FontWeight.Bold : FontWeight.Normal)
-        // 使用系统颜色资源，配合 THIN 材质 + colorInvert 实现自动反色
-        .fontColor(this.currentIndex === index ? $r('sys.color.brand') : $r('sys.color.font_primary'))
+      Image(this.appNight ? iconDark : icon)
+        .width(24)
+        .height(24)
+        .objectFit(ImageFit.Contain)
+        .opacity(this.currentIndex === index ? 1 : 0.6)
       Row()
         .width(this.currentIndex === index ? 22 : 0)
         .height(2)
@@ -36,8 +40,8 @@ struct Index {
           }
           .width('100%')
           .height('100%')
-          .padding({ bottom: 104 })
-        }.tabBar(this.tabItem(0, '书架'))
+          .padding({ top: this.statusBarVp, bottom: 50 + this.navIndicatorVp + 16 })
+        }.tabBar(this.tabItem(0, $r('app.media.ic_tab_bookshelf'), $r('app.media.ic_tab_bookshelf_dark')))
 
         TabContent() {
           Column() {
@@ -45,8 +49,8 @@ struct Index {
           }
           .width('100%')
           .height('100%')
-          .padding({ bottom: 104 })
-        }.tabBar(this.tabItem(1, '发现'))
+          .padding({ top: this.statusBarVp, bottom: 50 + this.navIndicatorVp + 16 })
+        }.tabBar(this.tabItem(1, $r('app.media.ic_tab_explore'), $r('app.media.ic_tab_explore_dark')))
 
         TabContent() {
           Column() {
@@ -54,15 +58,17 @@ struct Index {
           }
           .width('100%')
           .height('100%')
-          .padding({ bottom: 104 })
-        }.tabBar(this.tabItem(2, '设置'))
+          .padding({ top: this.statusBarVp, bottom: 50 + this.navIndicatorVp + 16 })
+        }.tabBar(this.tabItem(2, $r('app.media.ic_tab_settings'), $r('app.media.ic_tab_settings_dark')))
       }
       .width('100%')
       .layoutWeight(1)
+      .barHeight(50)
       .barOverlap(true)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       .barFloatingStyle({
         adaptToHandedness: true,
-        barBottomMargin: 16,
+        barBottomMargin: this.navIndicatorVp,
         maskHeight: 0,
         systemMaterial: new uiMaterial.ImmersiveMaterial({
           style: uiMaterial.ImmersiveStyle.THIN,
@@ -77,6 +83,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .backgroundColor($r('app.color.main_bg'))
   }
 }

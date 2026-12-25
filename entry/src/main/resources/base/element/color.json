@@ -4,6 +4,7 @@
     { "name": "main_bg", "value": "#F7F4EE" },
     { "name": "surface", "value": "#FFFFFF" },
     { "name": "primary", "value": "#3D5A4C" },
+    { "name": "on_primary", "value": "#FFFFFF" },
     { "name": "accent", "value": "#B86B4B" },
     { "name": "success", "value": "#2E7D5B" },
     { "name": "text_primary", "value": "#24221F" },

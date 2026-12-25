@@ -1,16 +1,36 @@
 import { bookParser, readerCore, ReadPageComponent } from '@kit.ReaderKit';
 import { common } from '@kit.AbilityKit';
-import { display } from '@kit.ArkUI';
-import { uiMaterial } from '@kit.ArkUI';
+import { display, LengthMetrics, promptAction, uiMaterial } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BookStore } from '../common/BookStore';
 import { SourceEngine } from '../common/SourceEngine';
 import { LegadoDom } from '../common/LegadoDom';
 import { TtsSpeaker, TtsListener } from '../common/TtsSpeaker';
+import { ImmersiveWindow } from '../common/ImmersiveWindow';
+import { CrashLog } from '../common/CrashLog';
+import { ReaderSession } from '../common/ReaderSession';
 import { BookItem, BookSource, BookSourceType, ChapterItem, ReaderSettings } from '../model/Book';
 
 const TAG: string = 'ShiyueReader';
+let readerPageSeq: number = 0;
+
+/** 阅读主题色统一使用 6 位十六进制：白天底色与 ReaderKit 默认白底一致，避免调整设置时底色跳变 */
+const THEME_BG_DAY: string = '#FFFFFF';
+const THEME_BG_NIGHT: string = '#1C1C1E';
+const THEME_TEXT_DAY: string = '#24221F';
+const THEME_TEXT_NIGHT: string = '#C8C6C0';
+
+/** 滚动模式正文的一段文本：省略号单独成段以便抬高到行中线，与分页引擎的居中省略号一致 */
+class ScrollSeg {
+  text: string;
+  raised: boolean;
+
+  constructor(text: string, raised: boolean) {
+    this.text = text;
+    this.raised = raised;
+  }
+}
 
 interface SearchHit {
   id: string;
@@ -31,7 +51,23 @@ interface CatalogMark {
 @Entry
 @Component
 struct ReaderPage {
-  private controller: readerCore.ReaderComponentController = new readerCore.ReaderComponentController();
+  private controller: readerCore.ReaderComponentController = ReaderSession.acquire();
+  private controllerReady: boolean = false;
+  private controllerInited: boolean = ReaderSession.inited;
+  private controllerWaiters: Array<() => void> = [];
+  private pageShowRegistered: boolean = false;
+  private disposed: boolean = false;
+  private openGen: number = 0;
+  private pageShowTimeoutId: number = -1;
+  private lastFilePath: string = '';
+  private lastSpineIndex: number = 0;
+  private lastDomPos: string = '';
+  private readonly seq: number = ++readerPageSeq;
+
+  /** 排版生命周期监控：写入崩溃日志，复现「排版中」后可在设置→崩溃日志中复制排查 */
+  private trace(message: string): void {
+    CrashLog.record('排版监控', `#${this.seq} ${message}`, '');
+  }
   private parser: bookParser.BookParserHandler | null = null;
   private catalog: bookParser.CatalogItem[] = [];
   private spineList: bookParser.SpineItem[] = [];
@@ -40,8 +76,9 @@ struct ReaderPage {
     fontSize: 18,
     lineHeight: 1.9,
     nightMode: false,
+    themeMode: 'system',
     flipMode: '0',
-    themeColor: 'rgba(245, 239, 227, 1)',
+    themeColor: '#FFFFFF',
     fontColor: '#24221F'
   };
   private readerSetting: readerCore.ReaderSetting = {
@@ -52,7 +89,7 @@ struct ReaderPage {
     fontWeight: 400,
     lineHeight: 1.9,
     nightMode: false,
-    themeColor: 'rgba(245, 239, 227, 1)',
+    themeColor: '#FFFFFF',
     themeBgImg: '',
     flipMode: '0',
     scaledDensity: display.getDefaultDisplaySync().scaledDensity > 0 ? display.getDefaultDisplaySync().scaledDensity : 1,
@@ -64,13 +101,25 @@ struct ReaderPage {
   @State bookTitle: string = '';
   @State showMenu: boolean = false;
   @State panelMode: string = 'none';
+  @State panelOpen: boolean = false;
   @State errorText: string = '';
   @State onlineChapters: ChapterItem[] = [];
   @State currentChapterIndex: number = 0;
   @State fontSize: number = 18;
   @State lineHeight: number = 1.9;
-  @State nightMode: boolean = false;
+  // 全局主题状态（应用级夜间模式）：与设置页、书架、发现页共用同一份，不再只在阅读页里局部切换
+  @StorageLink('appNight') nightMode: boolean = false;
+  @StorageProp('themeMode') themeMode: string = 'system';
   @State flipMode: string = '0';
+  @State scrollChapter: number = 0;
+  @State scrollText: string = '';
+  @State scrollParas: string[] = [];
+  @State scrollParaSegs: ScrollSeg[][] = [];
+  @State scrollTitle: string = '';
+  @State scrollLoading: boolean = false;
+  private scrollScroller: Scroller = new Scroller();
+  @StorageProp('statusBarVp') statusBarVp: number = 0;
+  @StorageProp('navIndicatorVp') navIndicatorVp: number = 0;
 
   @State searchKeyword: string = '';
   @State searching: boolean = false;
@@ -78,6 +127,8 @@ struct ReaderPage {
   @State searchStatus: string = '';
   @State searchResults: SearchHit[] = [];
   private searchTimedOut: boolean = false;
+  private panelDialogId: number = -1;
+  private panelGen: number = 0;
 
   private speaker: TtsSpeaker | null = null;
   private ttsSpine: number = 0;
@@ -97,9 +148,22 @@ struct ReaderPage {
   @State ttsTotal: number = 0;
 
   private onPageShowCallback = (data: readerCore.PageDataInfo): void => {
-    if (data.state === readerCore.PageState.PAGE_ON_SHOW) {
+    this.trace(`pageShow state=${data.state} res=${data.resourceIndex} pos=${String(data.startDomPos ?? '').slice(0, 40)} disposed=${this.disposed}`);
+    if (this.disposed) {
+      return;
+    }
+    if (data.state === readerCore.PageState.OPEN_BOOK_FAIL) {
+      this.clearPageShowTimeout();
       this.isLoading = false;
-      if (this.book) {
+      this.errorText = '排版失败，请返回后重新进入';
+      hilog.error(0x0000, TAG, 'pageShow reported OPEN_BOOK_FAIL');
+      return;
+    }
+    if (data.state === readerCore.PageState.PAGE_ON_SHOW) {
+      this.clearPageShowTimeout();
+      this.isLoading = false;
+      // 滚动模式下进度由滚动阅读器维护，忽略分页引擎回调的页码，避免互相覆盖
+      if (this.book && !this.isScrollMode()) {
         this.book.progress.spineIndex = data.resourceIndex;
         this.book.progress.domPos = data.startDomPos;
         this.book.progress.updatedAt = Date.now();
@@ -111,11 +175,59 @@ struct ReaderPage {
   };
 
   aboutToAppear(): void {
+    ReaderSession.cancelRelease();
+    this.trace(`aboutToAppear sessionInited=${ReaderSession.inited}`);
+    // 官方时序：pageShow 监听先于 init 注册，且退出时无条件注销
+    this.registerPageShowListener();
     this.initReader();
   }
 
+  private registerPageShowListener(): void {
+    if (this.pageShowRegistered || this.disposed) {
+      return;
+    }
+    try {
+      this.controller.on('pageShow', this.onPageShowCallback);
+      this.pageShowRegistered = true;
+      this.trace('on pageShow registered');
+    } catch (err) {
+      this.trace(`on pageShow failed: ${JSON.stringify(err)}`);
+      hilog.warn(0x0000, TAG, 'register pageShow failed');
+    }
+  }
+
+  private unregisterPageShowListener(): void {
+    if (!this.pageShowRegistered) {
+      return;
+    }
+    this.pageShowRegistered = false;
+    try {
+      this.controller.off('pageShow', this.onPageShowCallback);
+      this.trace('off pageShow');
+    } catch (err) {
+      this.trace(`off pageShow failed: ${JSON.stringify(err)}`);
+      hilog.warn(0x0000, TAG, 'unregister pageShow failed');
+    }
+  }
+
+  /** 等待 ReadPageComponent 回调真实 controller，避免 init/startPlay 落在旧实例上导致永久排版中 */
+  private waitForController(): Promise<void> {
+    if (this.controllerReady || this.disposed) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      this.controllerWaiters.push(resolve);
+    });
+  }
+
+  private clearPageShowTimeout(): void {
+    if (this.pageShowTimeoutId >= 0) {
+      clearTimeout(this.pageShowTimeoutId);
+      this.pageShowTimeoutId = -1;
+    }
+  }
+
   private async initReader(): Promise<void> {
-    this.controller.on('pageShow', this.onPageShowCallback);
     try {
       const params: Record<string, Object> = this.getUIContext().getRouter().getParams() as Record<string, Object>;
       const bookId: string = String(params['bookId'] ?? '');
@@ -125,6 +237,9 @@ struct ReaderPage {
         return;
       }
       const books: BookItem[] = await BookStore.getBooks();
+      if (this.disposed) {
+        return;
+      }
       const book: BookItem | undefined = books.find((item: BookItem) => item.id === bookId);
       if (!book) {
         this.errorText = '书籍不存在或已删除';
@@ -133,23 +248,47 @@ struct ReaderPage {
       }
       this.book = book;
       this.bookTitle = book.title;
+      this.trace(`book=${book.title} fmt=${book.format} src=${book.sourceType} spine=${book.progress.spineIndex} pos=${String(book.progress.domPos ?? '').slice(0, 40)}`);
       this.settings = await BookStore.getSettings();
+      if (this.disposed) {
+        return;
+      }
       this.fontSize = this.settings.fontSize;
       this.lineHeight = this.settings.lineHeight;
-      this.nightMode = this.settings.nightMode;
+      // 外观已是全局状态：启动时已按保存的模式应用，这里只在模式不一致时对齐一次，并同步当前实际明暗
+      if (this.settings.themeMode !== this.themeMode) {
+        ImmersiveWindow.applyAppearance(this.settings.themeMode);
+      }
+      this.settings.nightMode = this.nightMode;
       this.flipMode = this.settings.flipMode;
       this.syncReaderSetting();
       await this.loadTtsPrefs();
+      if (this.disposed) {
+        return;
+      }
+      this.trace('waitForController start');
+      await this.waitForController();
+      if (this.disposed) {
+        return;
+      }
+      this.trace(`waitForController done ready=${this.controllerReady}`);
 
       let filePath: string = book.filePath;
       if (book.sourceType === BookSourceType.ONLINE) {
         filePath = await this.prepareOnlineChapter(book, book.progress.chapterIndex);
+        if (this.disposed) {
+          return;
+        }
         this.onlineChapters = book.chapters;
         this.currentChapterIndex = book.progress.chapterIndex;
       }
       await this.openFile(filePath, book.progress.spineIndex, book.progress.domPos, false);
     } catch (err) {
+      if (this.disposed) {
+        return;
+      }
       const msg: string = err instanceof Error ? err.message : '打开书籍失败';
+      this.trace(`initReader error: ${msg}`);
       this.errorText = msg;
       this.isLoading = false;
       hilog.error(0x0000, TAG, 'aboutToAppear failed: %{public}s', msg);
@@ -157,12 +296,28 @@ struct ReaderPage {
   }
 
   aboutToDisappear(): void {
-    this.controller.off('pageShow', this.onPageShowCallback);
+    this.trace(`aboutToDisappear ready=${this.controllerReady} inited=${this.controllerInited} loading=${this.isLoading} gen=${this.openGen}`);
+    // 先置 disposed，令尚未完成的异步打开流程全部作废，避免污染共享的底层排版引擎
+    this.disposed = true;
+    this.openGen++;
+    this.clearPageShowTimeout();
+    this.unregisterPageShowListener();
+    const waiters: Array<() => void> = this.controllerWaiters;
+    this.controllerWaiters = [];
+    for (let i: number = 0; i < waiters.length; i++) {
+      waiters[i]();
+    }
+    // 延迟释放：给正在进行的排版留出时间，快速重进时会取消释放并复用会话
+    ReaderSession.scheduleRelease();
+    this.controllerReady = false;
+    this.controllerInited = false;
+    this.parser = null;
+    this.catalog = [];
+    this.spineList = [];
     if (this.speaker !== null) {
       this.speaker.release();
       this.speaker = null;
     }
-    this.controller.releaseBook();
   }
 
   private async loadTtsPrefs(): Promise<void> {
@@ -461,43 +616,121 @@ struct ReaderPage {
     }
   }
 
-  private syncReaderSetting(): void {
+  /**
+   * 同步排版配置。withTheme=false 时只更新字号/行距/翻页方式，保持主题背景与字体颜色原样，
+   * 避免调整行距等排版操作触发 ReaderKit 重绘背景色。
+   */
+  private syncReaderSetting(withTheme: boolean = true): void {
     this.readerSetting.fontSize = this.fontSize;
     this.readerSetting.lineHeight = this.lineHeight;
-    this.readerSetting.flipMode = this.flipMode;
-    this.readerSetting.nightMode = this.nightMode;
-    this.readerSetting.themeColor = this.nightMode ? 'rgba(28, 28, 30, 1)' : 'rgba(245, 239, 227, 1)';
-    this.readerSetting.fontColor = this.nightMode ? '#C8C6C0' : '#24221F';
+    // ReaderKit 只支持 0 仿真 / 1 横滑；滚动模式由应用层 Scroll 阅读视图承载，底层仍用仿真翻页
+    this.readerSetting.flipMode = this.flipMode === '2' ? '0' : this.flipMode;
+    if (withTheme) {
+      this.readerSetting.nightMode = this.nightMode;
+      this.readerSetting.themeColor = this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY;
+      this.readerSetting.fontColor = this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY;
+      this.readerSetting.themeBgImg = '';
+    }
   }
 
   private async openFile(filePath: string, spineIndex: number, domPos: string, reload: boolean): Promise<void> {
+    const gen: number = ++this.openGen;
+    this.lastFilePath = filePath;
+    this.lastSpineIndex = spineIndex;
+    this.lastDomPos = domPos;
     this.isLoading = true;
     this.errorText = '';
+    this.clearPageShowTimeout();
+    this.trace(`openFile start gen=${gen} reload=${reload} spine=${spineIndex} pos=${String(domPos ?? '').slice(0, 40)} file=${filePath.slice(-48)}`);
     try {
       const context: common.UIAbilityContext = BookStore.requireContext();
+      if (this.disposed || gen !== this.openGen) {
+        this.trace(`openFile abort after context gen=${gen} disposed=${this.disposed}`);
+        return;
+      }
       if (reload) {
         this.controller.releaseBook();
+        this.controllerInited = false;
+        ReaderSession.inited = false;
+        this.trace('reload: releaseBook');
       }
       if (this.book !== null && this.book.sourceType === BookSourceType.LOCAL && this.book.format === 'txt') {
-        await BookStore.ensureTxtUtf8(filePath);
+        await BookStore.ensureTxtUtf8(filePath, this.book.id);
+        this.trace('ensureTxtUtf8 done');
       }
-      const initPromise: Promise<void> = this.controller.init(context);
+      if (this.disposed || gen !== this.openGen) {
+        this.trace(`openFile abort after utf8 gen=${gen} disposed=${this.disposed}`);
+        return;
+      }
+      this.trace(`init+handler start inited=${ReaderSession.inited}`);
+      const initPromise: Promise<void> = ReaderSession.inited
+        ? Promise.resolve()
+        : this.controller.init(context).then(() => {
+          this.controllerInited = true;
+          ReaderSession.inited = true;
+        });
       const handlerPromise: Promise<bookParser.BookParserHandler> = bookParser.getDefaultHandler(filePath);
       const result: [bookParser.BookParserHandler, void] = await Promise.all([handlerPromise, initPromise]);
+      if (this.disposed || gen !== this.openGen) {
+        this.trace(`openFile abort after init+handler gen=${gen} disposed=${this.disposed}`);
+        return;
+      }
       this.parser = result[0];
       this.catalog = this.parser.getCatalogList();
       this.spineList = this.parser.getSpineList();
       this.syncReaderSetting();
       this.controller.setPageConfig(this.readerSetting);
       this.controller.registerBookParser(this.parser);
+      this.trace(`parser registered catalog=${this.catalog.length} spine=${this.spineList.length}`);
+      // pageShow 未回调时兜底收起「排版中」，并给出可直接重试的入口，避免永久转圈
+      this.pageShowTimeoutId = setTimeout(() => {
+        this.pageShowTimeoutId = -1;
+        if (this.disposed || gen !== this.openGen || !this.isLoading) {
+          return;
+        }
+        this.isLoading = false;
+        this.errorText = '排版超时，可点击重试或返回书架';
+        this.trace(`pageShow TIMEOUT gen=${gen}`);
+        hilog.warn(0x0000, TAG, 'pageShow timeout, show retry');
+      }, 10000);
+      this.trace(`startPlay call gen=${gen}`);
       await this.controller.startPlay(spineIndex, domPos);
+      this.trace(`startPlay resolved gen=${gen} disposed=${this.disposed} loading=${this.isLoading}`);
+      if (this.disposed || gen !== this.openGen) {
+        return;
+      }
+      // 打开时首次 setPageConfig 可能尚未生效，排版启动后再同步一次，确保夜间/主题底色立即正确
+      try {
+        this.syncReaderSetting();
+        this.controller.setPageConfig(this.readerSetting);
+      } catch (cfgErr) {
+        this.trace(`post-startPlay setPageConfig failed: ${JSON.stringify(cfgErr)}`);
+      }
       this.captureLocalCover();
+      if (this.isScrollMode()) {
+        const scrollIdx: number = (this.book !== null && this.book.sourceType === BookSourceType.ONLINE)
+          ? this.currentChapterIndex : spineIndex;
+        this.loadScrollChapter(scrollIdx);
+      }
     } catch (err) {
+      this.clearPageShowTimeout();
+      this.trace(`openFile ERROR gen=${gen}: ${JSON.stringify(err)}`);
+      if (this.disposed || gen !== this.openGen) {
+        return;
+      }
       const msg: string = err instanceof Error ? err.message : '排版引擎加载失败';
       this.errorText = msg;
       this.isLoading = false;
       hilog.error(0x0000, TAG, 'openFile failed: %{public}s', msg);
     }
+  }
+
+  /** 排版失败或超时后原地重建排版引擎重试，无需退出重进 */
+  private retryCurrentBook(): void {
+    if (this.disposed || this.lastFilePath.length === 0) {
+      return;
+    }
+    this.openFile(this.lastFilePath, this.lastSpineIndex, this.lastDomPos, true);
   }
 
   /** 本地 EPUB 等格式的书封由 Reader Kit 解析，首次打开后回填到书架数据 */
@@ -548,9 +781,13 @@ struct ReaderPage {
         (s: bookParser.SpineItem) => s.href === resourceFile
       );
       const spineIndex: number = matched ? matched.index : 0;
+      if (this.isScrollMode()) {
+        await this.loadScrollChapter(spineIndex);
+        this.closeMenu();
+        return;
+      }
       await this.controller.startPlay(spineIndex, domPos);
-      this.showMenu = false;
-      this.panelMode = 'none';
+      this.closeMenu();
     } catch (err) {
       hilog.error(0x0000, TAG, 'jump catalog failed');
     }
@@ -573,16 +810,246 @@ struct ReaderPage {
       this.currentChapterIndex = index;
       await BookStore.saveBook(this.book);
       await this.openFile(filePath, 0, '', true);
-      this.showMenu = false;
-      this.panelMode = 'none';
+      this.closeMenu();
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : '章节加载失败';
       this.safeToast(msg);
     }
   }
 
-  private async applySetting(): Promise<void> {
-    this.syncReaderSetting();
+  private isScrollMode(): boolean {
+    return this.flipMode === '2';
+  }
+
+  private scrollChapterCount(): number {
+    if (this.book === null) {
+      return 0;
+    }
+    return this.book.sourceType === BookSourceType.ONLINE ? this.book.chapters.length : this.spineList.length;
+  }
+
+  /** 切换翻页方式：进入滚动模式时载入当前章节正文，退出时把滚动位置同步回分页引擎 */
+  private async setFlipMode(mode: string): Promise<void> {
+    if (this.flipMode === mode) {
+      return;
+    }
+    const wasScroll: boolean = this.flipMode === '2';
+    this.flipMode = mode;
+    this.applySetting();
+    if (mode === '2') {
+      if (this.book === null) {
+        return;
+      }
+      if (this.ttsActive) {
+        this.stopTts();
+      }
+      const idx: number = this.book.sourceType === BookSourceType.ONLINE
+        ? this.currentChapterIndex : this.book.progress.spineIndex;
+      await this.loadScrollChapter(idx);
+    } else if (wasScroll) {
+      await this.exitScrollMode();
+    }
+  }
+
+  private async exitScrollMode(): Promise<void> {
+    if (this.book === null) {
+      return;
+    }
+    try {
+      if (this.book.sourceType === BookSourceType.ONLINE) {
+        if (this.scrollChapter !== this.currentChapterIndex) {
+          await this.jumpOnlineChapter(this.scrollChapter);
+          return;
+        }
+        await this.controller.startPlay(0, '');
+      } else {
+        await this.controller.startPlay(this.scrollChapter, '');
+        this.book.progress.spineIndex = this.scrollChapter;
+        this.book.progress.domPos = '';
+        this.book.progress.updatedAt = Date.now();
+        await BookStore.saveBook(this.book);
+      }
+    } catch (err) {
+      hilog.warn(0x0000, TAG, 'exit scroll mode failed');
+    }
+  }
+
+  private async loadScrollChapter(index: number): Promise<void> {
+    if (this.book === null) {
+      return;
+    }
+    const total: number = this.scrollChapterCount();
+    if (total <= 0) {
+      this.scrollText = '';
+      this.scrollParas = [];
+      this.scrollParaSegs = [];
+      this.scrollTitle = '';
+      this.scrollLoading = false;
+      return;
+    }
+    const target: number = Math.max(0, Math.min(total - 1, index));
+    this.scrollChapter = target;
+    this.scrollLoading = true;
+    let text: string = '';
+    let title: string = '';
+    try {
+      if (this.book.sourceType === BookSourceType.ONLINE) {
+        const chapter: ChapterItem | undefined = this.book.chapters[target];
+        title = chapter ? chapter.title : `第 ${target + 1} 章`;
+        let cached: string = await BookStore.readChapterCache(this.book.id, target);
+        if (cached.trim().length === 0) {
+          await this.prepareOnlineChapter(this.book, target);
+          cached = await BookStore.readChapterCache(this.book.id, target);
+        }
+        text = cached;
+      } else if (this.parser !== null) {
+        const raw: string = await this.parser.getSpineItemContent(target);
+        text = raw ?? '';
+        if (text.indexOf('<') >= 0 && text.indexOf('>') > 0) {
+          text = LegadoDom.stripTags(text);
+        }
+        const spine: bookParser.SpineItem | undefined = this.spineList[target];
+        if (spine !== undefined) {
+          const matched: bookParser.CatalogItem | undefined = this.catalog.find(
+            (c: bookParser.CatalogItem) => (c.resourceFile || '') === (spine.href || '')
+          );
+          if (matched !== undefined && matched.catalogName.length > 0) {
+            title = matched.catalogName;
+          }
+        }
+      }
+    } catch (err) {
+      hilog.warn(0x0000, TAG, 'load scroll chapter failed');
+    }
+    text = text.replace(/\r/g, '').replace(/[ \t]+$/gm, '');
+    if (title.length === 0 && text.length > 0) {
+      const lineEnd: number = text.indexOf('\n');
+      const firstLine: string = lineEnd > 0 ? text.substring(0, lineEnd).trim() : '';
+      if (firstLine.length > 0 && firstLine.length <= 30) {
+        title = firstLine;
+      }
+    }
+    this.scrollTitle = title;
+    this.scrollText = text;
+    this.scrollParas = this.buildScrollParas(text, title);
+    this.scrollParaSegs = this.scrollParas.map((para: string) => this.splitScrollSegs(para));
+    this.scrollLoading = false;
+    if (this.book.sourceType === BookSourceType.ONLINE) {
+      this.currentChapterIndex = target;
+      this.book.progress.chapterIndex = target;
+      this.book.progress.spineIndex = 0;
+    } else {
+      this.book.progress.spineIndex = target;
+      this.book.progress.domPos = '';
+    }
+    this.book.progress.updatedAt = Date.now();
+    BookStore.saveBook(this.book).catch(() => {
+      hilog.warn(0x0000, TAG, 'save scroll progress failed');
+    });
+    setTimeout(() => {
+      try {
+        this.scrollScroller.scrollEdge(Edge.Top);
+      } catch (err) {
+        hilog.warn(0x0000, TAG, 'scroll to top failed');
+      }
+    }, 0);
+  }
+
+  /**
+   * 按 ReaderKit 分页排版对齐滚动模式的段落：
+   * 1. 原文每一行（非空）是一个段落；段首统一补两个全角字符缩进（原文自带缩进先剥掉再加，不叠加）
+   * 2. 段与段之间的额外间距由 scrollReader 里统一给（分页模式下实测约为半行行距）
+   * 3. 原文中的空行保留为空段，按一整行高度占位
+   * 4. 正文首行与章节标题相同时去掉该行，避免标题出现两次
+   */
+  private buildScrollParas(text: string, title: string): string[] {
+    const rawLines: string[] = text.split('\n');
+    const lines: string[] = [];
+    for (let i: number = 0; i < rawLines.length; i++) {
+      lines.push(rawLines[i].replace(/\r/g, '').replace(/[ \t]+$/g, ''));
+    }
+    while (lines.length > 0 && lines[0].trim().length === 0) {
+      lines.shift();
+    }
+    while (lines.length > 0 && lines[lines.length - 1].trim().length === 0) {
+      lines.pop();
+    }
+    if (lines.length > 0 && title.length > 0) {
+      const normTitle: string = title.replace(/[\s\u3000]/g, '');
+      const normFirst: string = lines[0].replace(/[\s\u3000]/g, '');
+      if (normTitle.length > 0 && normFirst === normTitle) {
+        lines.shift();
+        while (lines.length > 0 && lines[0].trim().length === 0) {
+          lines.shift();
+        }
+      }
+    }
+    const paras: string[] = [];
+    for (let i: number = 0; i < lines.length; i++) {
+      const line: string = lines[i];
+      if (line.trim().length === 0) {
+        paras.push('');
+      } else {
+        paras.push('\u3000\u3000' + line.replace(/^[\s\u3000]+/, ''));
+      }
+    }
+    return paras;
+  }
+
+  /**
+   * 拆分段落为若干文本段，把连续的省略号（…）单独成段：
+   * 系统默认字体里 U+2026 的六个点是贴基线（贴底）的，分页引擎的省略号在行中线，
+   * 渲染时给省略号段加 baselineOffset 上抬约 0.32 个字高，让它回到行中。
+   */
+  private splitScrollSegs(para: string): ScrollSeg[] {
+    const segs: ScrollSeg[] = [];
+    if (para.length === 0) {
+      segs.push(new ScrollSeg(' ', false));
+      return segs;
+    }
+    let buf: string = '';
+    let i: number = 0;
+    while (i < para.length) {
+      const ch: string = para.charAt(i);
+      if (ch === '\u2026') {
+        if (buf.length > 0) {
+          segs.push(new ScrollSeg(buf, false));
+          buf = '';
+        }
+        let dots: string = '';
+        while (i < para.length && para.charAt(i) === '\u2026') {
+          dots += '\u2026';
+          i++;
+        }
+        segs.push(new ScrollSeg(dots, true));
+      } else {
+        buf += ch;
+        i++;
+      }
+    }
+    if (buf.length > 0) {
+      segs.push(new ScrollSeg(buf, false));
+    }
+    return segs;
+  }
+
+  private async stepScrollChapter(delta: number): Promise<void> {
+    if (this.book === null) {
+      return;
+    }
+    const target: number = this.scrollChapter + delta;
+    if (target < 0 || target >= this.scrollChapterCount()) {
+      return;
+    }
+    if (this.book.sourceType === BookSourceType.ONLINE) {
+      await this.jumpOnlineChapter(target);
+      return;
+    }
+    await this.loadScrollChapter(target);
+  }
+
+  private async applySetting(withTheme: boolean = false): Promise<void> {
+    this.syncReaderSetting(withTheme);
     try {
       this.controller.setPageConfig(this.readerSetting);
     } catch (err) {
@@ -592,6 +1059,7 @@ struct ReaderPage {
     this.settings.fontSize = this.fontSize;
     this.settings.lineHeight = this.lineHeight;
     this.settings.nightMode = this.nightMode;
+    this.settings.themeMode = this.themeMode;
     this.settings.flipMode = this.flipMode;
     this.settings.themeColor = this.readerSetting.themeColor;
     this.settings.fontColor = this.readerSetting.fontColor;
@@ -823,8 +1291,7 @@ struct ReaderPage {
     }
     try {
       await this.controller.startPlay(hit.spineIndex, hit.domPos);
-      this.showMenu = false;
-      this.panelMode = 'none';
+      this.closeMenu();
     } catch (err) {
       hilog.error(0x0000, TAG, 'jump search hit failed');
       this.safeToast('跳转失败');
@@ -853,12 +1320,119 @@ struct ReaderPage {
   }
 
   private toggleToolPanel(key: string): void {
-    this.panelMode = this.panelMode === key ? 'none' : key;
+    // 再次点同一个工具就收起面板；panelMode 留到弹窗真正消失再清，关闭动画期间内容不会先消失
+    if (this.panelActive(key)) {
+      this.panelOpen = false;
+      this.closePanelDialog();
+      return;
+    }
+    this.panelMode = key;
+    this.panelOpen = true;
+    this.openPanelDialog();
+  }
+
+  private panelActive(key: string): boolean {
+    return this.panelOpen && this.panelMode === key;
+  }
+
+  /** 顶栏 / 底栏显隐：透明度渐隐配合位移，展开稍慢、收起稍快 */
+  private setMenuVisible(visible: boolean): void {
+    if (this.showMenu === visible) {
+      return;
+    }
+    this.getUIContext().animateTo({ duration: visible ? 260 : 200, curve: Curve.FastOutSlowIn }, () => {
+      this.showMenu = visible;
+    });
   }
 
   private closeMenu(): void {
-    this.showMenu = false;
-    this.panelMode = 'none';
+    this.panelOpen = false;
+    this.closePanelDialog();
+    this.setMenuVisible(false);
+  }
+
+  private stepLineHeight(delta: number): void {
+    const next: number = Math.min(2.6, Math.max(1.2, Math.round((this.lineHeight + delta) * 100) / 100));
+    if (next === this.lineHeight) {
+      return;
+    }
+    this.lineHeight = next;
+    this.applySetting();
+  }
+
+  /** 弹窗内容可滚动区域的上限（约屏幕高度的 56%，vp） */
+  private panelMaxHeightVp(): number {
+    try {
+      const density: number = display.getDefaultDisplaySync().densityPixels;
+      const heightPx: number = display.getDefaultDisplaySync().height;
+      return density > 0 ? Math.round(heightPx / density * 0.56) : 400;
+    } catch (err) {
+      return 400;
+    }
+  }
+
+  /** API 26 沉浸光感仅对系统组件生效：Dialog 默认启用 ImmersiveMaterial，普通 Column 挂 systemMaterial 会 out of scope；不设 height 时弹窗随内容自适应 */
+  private openPanelDialog(): void {
+    if (this.panelDialogId >= 0) {
+      return;
+    }
+    const gen: number = ++this.panelGen;
+    const dialogOffset: Offset = { dx: 0, dy: -(64 + this.navIndicatorVp + 4) };
+    const dialogRadius: BorderRadiuses = { topLeft: 24, topRight: 24, bottomLeft: 24, bottomRight: 24 };
+    const options: promptAction.CustomDialogOptions = {
+      builder: () => { this.panelDialogContent(); },
+      alignment: DialogAlignment.Bottom,
+      offset: dialogOffset,
+      width: '88%',
+      cornerRadius: dialogRadius,
+      maskColor: Color.Transparent,
+      isModal: false,
+      autoCancel: true,
+      onWillDismiss: (action: DismissDialogAction) => {
+        if (gen !== this.panelGen) {
+          return;
+        }
+        // 点击空白 / 返回键关闭：不主动 dismiss、不清 panelMode，让弹窗带着当前内容完整播完退出动画
+        this.panelDialogId = -1;
+        this.panelOpen = false;
+        this.setMenuVisible(false);
+      },
+      onDidDisappear: () => {
+        // 旧弹窗的消失回调不能动新弹窗的状态
+        if (gen !== this.panelGen) {
+          return;
+        }
+        // 弹窗彻底消失后再清空内容，避免关闭过程中闪出白色空底
+        this.panelDialogId = -1;
+        this.panelOpen = false;
+        this.panelMode = 'none';
+      }
+    };
+    this.getUIContext().getPromptAction().openCustomDialog(options).then((id: number) => {
+      this.panelDialogId = id;
+      if (gen !== this.panelGen || !this.panelOpen) {
+        // 打开回调返回前用户已经关闭，补一次关闭
+        try {
+          this.getUIContext().getPromptAction().closeCustomDialog(id);
+        } catch (err) {
+          hilog.warn(0x0000, TAG, 'close pending dialog failed');
+        }
+      }
+    }).catch((err: Error) => {
+      hilog.warn(0x0000, TAG, 'open panel dialog failed');
+    });
+  }
+
+  private closePanelDialog(): void {
+    const id: number = this.panelDialogId;
+    if (id >= 0) {
+      this.panelDialogId = -1;
+      try {
+        this.getUIContext().getPromptAction().closeCustomDialog(id);
+      } catch (err) {
+        hilog.warn(0x0000, TAG, 'close panel dialog failed');
+      }
+    }
   }
 
   private panelBg(): string {
@@ -866,11 +1440,31 @@ struct ReaderPage {
   }
 
   private textColor(): string {
-    return this.nightMode ? '#C8C6C0' : '#24221F';
+    return this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY;
   }
 
   @Builder
-  catalogPanel(): void {
+  panelDialogContent(): void {
+    // 系统弹窗的沉浸材质固定偏亮，不随应用夜间模式变化；夜间在此叠深色底，四个面板一起生效
+    Column() {
+      if (this.panelMode === 'catalog') {
+        this.catalogDialogContent();
+      } else if (this.panelMode === 'search') {
+        this.searchPanel();
+      } else if (this.panelMode === 'voice') {
+        this.voicePanel();
+      } else if (this.panelMode === 'settings') {
+        this.settingPanel();
+      }
+    }
+    .width('100%')
+    // 夜间应用切到深色色彩模式后，系统毛玻璃本身就是深色；这里只叠一层半透明深色压住亮度，保留通透感
+    .backgroundColor(this.nightMode ? '#991C1C1E' : '#00000000')
+    .borderRadius(24)
+  }
+
+  @Builder
+  catalogDialogContent(): void {
     Column() {
       Text('目录')
         .fontSize(16)
@@ -907,12 +1501,33 @@ struct ReaderPage {
         }
         .width('100%')
       }
-      .layoutWeight(1)
+      .constraintSize({ maxHeight: this.panelMaxHeightVp() })
       .width('100%')
     }
     .width('100%')
-    .height('58%')
-    .backgroundColor(this.panelBg())
+  }
+
+  /** 全局外观切换（跟随系统 / 浅色 / 深色）：整个应用一起变，系统色彩模式、窗口底色同步更新 */
+  private setAppearance(mode: string): void {
+    if (mode === this.themeMode) {
+      return;
+    }
+    ImmersiveWindow.applyAppearance(mode);
+    this.settings.themeMode = mode;
+    this.applySetting(true);
+  }
+
+  @Builder
+  appearanceBtn(label: string, mode: string): void {
+    Button(label)
+      .fontSize(12)
+      .height(32)
+      .padding({ left: 10, right: 10 })
+      .fontColor(this.themeMode === mode ? '#FFFFFF' : this.textColor())
+      .backgroundColor(this.themeMode === mode ? '#3D5A4C' : (this.nightMode ? '#2C2C2E' : '#E5DFD4'))
+      .onClick(() => {
+        this.setAppearance(mode);
+      })
   }
 
   @Builder
@@ -949,16 +1564,23 @@ struct ReaderPage {
         Text('行距')
           .fontSize(14)
           .fontColor(this.textColor())
-        ForEach([1.6, 1.9, 2.2], (value: number) => {
-          Button(`${value}`)
-            .fontSize(12)
-            .height(32)
-            .backgroundColor(this.lineHeight === value ? '#3D5A4C' : '#E5DFD4')
-            .onClick(() => {
-              this.lineHeight = value;
-              this.applySetting();
-            })
-        })
+        Button('-')
+          .width(36)
+          .height(32)
+          .onClick(() => {
+            this.stepLineHeight(-0.05);
+          })
+        Text(this.lineHeight.toFixed(2))
+          .fontSize(14)
+          .fontColor(this.textColor())
+          .width(40)
+          .textAlign(TextAlign.Center)
+        Button('+')
+          .width(36)
+          .height(32)
+          .onClick(() => {
+            this.stepLineHeight(0.05);
+          })
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
@@ -971,18 +1593,26 @@ struct ReaderPage {
           Button('仿真')
             .fontSize(12)
             .height(32)
-            .backgroundColor(this.flipMode === '0' ? '#3D5A4C' : '#E5DFD4')
+            .fontColor(this.flipMode === '0' ? '#FFFFFF' : this.textColor())
+            .backgroundColor(this.flipMode === '0' ? '#3D5A4C' : (this.nightMode ? '#2C2C2E' : '#E5DFD4'))
             .onClick(() => {
-              this.flipMode = '0';
-              this.applySetting();
+              this.setFlipMode('0');
             })
           Button('横滑')
             .fontSize(12)
             .height(32)
-            .backgroundColor(this.flipMode === '1' ? '#3D5A4C' : '#E5DFD4')
+            .fontColor(this.flipMode === '1' ? '#FFFFFF' : this.textColor())
+            .backgroundColor(this.flipMode === '1' ? '#3D5A4C' : (this.nightMode ? '#2C2C2E' : '#E5DFD4'))
             .onClick(() => {
-              this.flipMode = '1';
-              this.applySetting();
+              this.setFlipMode('1');
+            })
+          Button('滚动')
+            .fontSize(12)
+            .height(32)
+            .fontColor(this.flipMode === '2' ? '#FFFFFF' : this.textColor())
+            .backgroundColor(this.flipMode === '2' ? '#3D5A4C' : (this.nightMode ? '#2C2C2E' : '#E5DFD4'))
+            .onClick(() => {
+              this.setFlipMode('2');
             })
         }
       }
@@ -990,21 +1620,20 @@ struct ReaderPage {
       .justifyContent(FlexAlign.SpaceBetween)
 
       Row() {
-        Text('夜间模式')
+        Text('外观')
           .fontSize(14)
           .fontColor(this.textColor())
-        Toggle({ type: ToggleType.Switch, isOn: this.nightMode })
-          .onChange((isOn: boolean) => {
-            this.nightMode = isOn;
-            this.applySetting();
-          })
+        Row({ space: 6 }) {
+          this.appearanceBtn('跟随系统', 'system')
+          this.appearanceBtn('浅色', 'light')
+          this.appearanceBtn('深色', 'dark')
+        }
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 18, bottom: 20 })
-    .backgroundColor(this.panelBg())
   }
 
   @Builder
@@ -1124,7 +1753,6 @@ struct ReaderPage {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 18, bottom: 20 })
-    .backgroundColor(this.panelBg())
   }
 
   @Builder
@@ -1136,7 +1764,7 @@ struct ReaderPage {
           .height(40)
           .fontSize(14)
           .placeholderColor('#9A948A')
-          .backgroundColor(this.nightMode ? '#2C2C2E' : '#F1ECE3')
+          .backgroundColor(this.nightMode ? '#2C2C2E' : '#14000000')
           .fontColor(this.textColor())
           .onChange((value: string) => {
             this.searchKeyword = value;
@@ -1192,27 +1820,37 @@ struct ReaderPage {
         }
         .width('100%')
       }
-      .layoutWeight(1)
+      .constraintSize({ maxHeight: this.panelMaxHeightVp() })
       .width('100%')
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
     }
     .width('100%')
-    .height('62%')
     .padding({ top: 14 })
-    .backgroundColor(this.panelBg())
+  }
+
+  /** 按各图标 PNG 的图形占比微调内边距，保持 22vp 占位与文字对齐的同时统一视觉大小 */
+  private toolIconPadding(key: string): Padding {
+    if (key === 'settings') {
+      return { left: 2, right: 2, top: 2, bottom: 2 };
+    }
+    if (key === 'catalog') {
+      return { left: 1, right: 1, top: 1, bottom: 1 };
+    }
+    return { left: 0, right: 0, top: 0, bottom: 0 };
   }
 
   @Builder
   toolItem(key: string, label: string): void {
     Column({ space: 3 }) {
-      Image(this.toolIcon(key, this.panelMode === key))
+      Image(this.toolIcon(key, this.panelActive(key)))
         .width(22)
         .height(22)
+        .padding(this.toolIconPadding(key))
         .objectFit(ImageFit.Contain)
       Text(label)
         .fontSize(11)
-        .fontColor(this.toolColor(this.panelMode === key))
+        .fontColor(this.toolColor(this.panelActive(key)))
     }
     .width('100%')
     .height(64)
@@ -1224,40 +1862,62 @@ struct ReaderPage {
 
   /** 沉浸光感只在 Navigation 标题栏 / 横向 Tabs 底部 TabBar 等系统范围内生效 */
   private glassMaterial(): uiMaterial.ImmersiveMaterial {
-    return new uiMaterial.ImmersiveMaterial({
+    const options: uiMaterial.ImmersiveOptions = {
       style: uiMaterial.ImmersiveStyle.THIN,
       colorInvert: true,
       interactive: true,
       lightEffect: {}
-    });
+    };
+    // 系统材质默认是浅色玻璃，夜间首帧/重建时会先白一下；指定深色着色让材质从第一帧就是深色
+    if (this.nightMode) {
+      options.materialColor = '#661C1C1E';
+    }
+    return new uiMaterial.ImmersiveMaterial(options);
   }
 
-  /** 顶栏置于 Navigation 标题栏内，沉浸光感才会生效 */
+  /** 顶栏置于 Navigation 标题栏内，沉浸光感才会生效；外层占住状态栏高度但透明，玻璃只包按钮条，不把状态栏裹进去 */
   @Builder
   readerTopBar(): void {
-    Row({ space: 10 }) {
-      Button('< 书架')
-        .fontSize(12)
-        .height(30)
-        .backgroundColor('transparent')
-        .fontColor(this.textColor())
+    Row() {
+      Stack({ alignContent: Alignment.Start }) {
+        // 书名在整条中轴居中，左右留出返回键的宽度，书名过长时省略而不压到按键
+        Text(this.bookTitle)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.textColor())
+          .width('100%')
+          .padding({ left: 56, right: 56 })
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button() {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(20)
+            .fontColor([this.textColor()])
+        }
+        .width(40)
+        .height(40)
+        .padding(0)
+        .type(ButtonType.Circle)
+        .backgroundColor(Color.Transparent)
         .onClick(() => {
           this.getUIContext().getRouter().back();
         })
-      Text(this.bookTitle)
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.textColor())
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 6, right: 6 })
+      .borderRadius(24)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(this.glassMaterial())
     }
     .width('100%')
-    .height(48)
-    .padding({ left: 16, right: 16 })
-    .borderRadius(24)
-    .backgroundColor(Color.Transparent)
-    .systemMaterial(this.glassMaterial())
+    .height(48 + this.statusBarVp)
+    .padding({ top: this.statusBarVp })
+    .opacity(this.showMenu ? 1 : 0)
+    .translate({ y: this.showMenu ? 0 : -28 })
+    // None 只关自身、子节点仍会拦点击；用 BLOCK_DESCENDANTS 让整棵隐藏子树都不参与触摸测试
+    .hitTestBehavior(this.showMenu ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
     .onClick(() => {
       this.closeMenu();
     })
@@ -1306,12 +1966,103 @@ struct ReaderPage {
     .barOverlap(true)
     .barBackgroundColor(Color.Transparent)
     .scrollable(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     .barFloatingStyle({
       adaptToHandedness: false,
-      barBottomMargin: 16,
+      barBottomMargin: this.navIndicatorVp,
       maskHeight: 0,
       systemMaterial: this.glassMaterial()
     })
+  }
+
+  /** 滚动模式：用纵向 Scroll 承载章节正文，替代 ReaderKit 的分页翻面 */
+  @Builder
+  scrollReader(): void {
+    Column() {
+      Scroll(this.scrollScroller) {
+        Column({ space: 0 }) {
+          if (this.scrollTitle.length > 0) {
+            // 与分页引擎一致：标题左对齐、加粗、约为正文 1.33 倍字号，下方留出约 1.2 倍标题字号的间距
+            Text(this.scrollTitle)
+              .fontSize(Math.round(this.fontSize * 1.33))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY)
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .margin({ top: 0, bottom: Math.round(this.fontSize * 1.33) * 1.2 })
+          }
+          if (this.scrollLoading) {
+            Text('正在加载本章内容…')
+              .fontSize(14)
+              .fontColor(this.nightMode ? '#9A948A' : '#7A746B')
+          } else if (this.scrollParas.length > 0) {
+            // 逐段渲染：字号、行距、缩进与分页模式保持一致，切换翻页方式不改变正文排版
+            ForEach(this.scrollParas, (para: string, index: number) => {
+              // 段间额外间距按分页实测约为半个行高；首段、空行后、空行本身不加
+              Text() {
+                ForEach(this.scrollParaSegs[index] ?? [], (seg: ScrollSeg) => {
+                  Span(seg.text)
+                    .baselineOffset(seg.raised ? LengthMetrics.vp(this.fontSize * 0.32) : LengthMetrics.vp(0))
+                }, (seg: ScrollSeg, segIndex: number) => `${segIndex}-${seg.text.length}-${seg.raised ? 1 : 0}`)
+              }
+              .fontSize(this.fontSize)
+              .lineHeight(this.fontSize * this.lineHeight)
+              .fontColor(this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY)
+              .width('100%')
+              .margin({
+                top: (para.length > 0 && index > 0 && this.scrollParas[index - 1].length > 0)
+                  ? this.fontSize * this.lineHeight * 0.5 : 0
+              })
+            }, (para: string, index: number) => `${index}-${para.length}-${para}`)
+          } else {
+            Text('本章暂无内容')
+              .fontSize(this.fontSize)
+              .lineHeight(this.fontSize * this.lineHeight)
+              .fontColor(this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY)
+              .width('100%')
+          }
+          Row({ space: 12 }) {
+            Button('上一章')
+              .fontSize(13)
+              .height(36)
+              .layoutWeight(1)
+              .backgroundColor(this.nightMode ? '#2C2C2E' : '#EDEDED')
+              .fontColor(this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY)
+              .enabled(!this.scrollLoading && this.scrollChapter > 0)
+              .onClick(() => {
+                this.stepScrollChapter(-1);
+              })
+            Button('下一章')
+              .fontSize(13)
+              .height(36)
+              .layoutWeight(1)
+              .backgroundColor(this.nightMode ? '#2C2C2E' : '#EDEDED')
+              .fontColor(this.nightMode ? THEME_TEXT_NIGHT : THEME_TEXT_DAY)
+              .enabled(!this.scrollLoading && this.scrollChapter < this.scrollChapterCount() - 1)
+              .onClick(() => {
+                this.stepScrollChapter(1);
+              })
+          }
+          .width('100%')
+          .margin({ top: 24, bottom: 20 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({
+          left: 28,
+          right: 28,
+          top: this.statusBarVp + 60,
+          bottom: this.navIndicatorVp + 84
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY)
   }
 
   build() {
@@ -1320,7 +2071,34 @@ struct ReaderPage {
         ReadPageComponent({
           controller: this.controller,
           readerCallback: (err: BusinessError, data: readerCore.ReaderComponentController) => {
+            const same: boolean = data === this.controller;
+            this.trace(`readerCallback code=${err?.code ?? 0} same=${same} disposed=${this.disposed}`);
+            if (err && err.code !== 0) {
+              hilog.error(0x0000, TAG, 'ReadPageComponent attach failed: %{public}s', `${err.code}`);
+              this.errorText = '阅读视图初始化失败';
+              this.isLoading = false;
+              return;
+            }
+            this.unregisterPageShowListener();
             this.controller = data;
+            ReaderSession.attach(data);
+            if (this.disposed) {
+              // 退页后才收到组件回调：仅注销监听，释放交由 ReaderSession 延迟任务统一处理
+              try {
+                data.off('pageShow', this.onPageShowCallback);
+                this.trace('late controller detached');
+              } catch (detachErr) {
+                this.trace(`late controller detach failed: ${JSON.stringify(detachErr)}`);
+              }
+              return;
+            }
+            this.registerPageShowListener();
+            this.controllerReady = true;
+            const waiters: Array<() => void> = this.controllerWaiters;
+            this.controllerWaiters = [];
+            for (let i: number = 0; i < waiters.length; i++) {
+              waiters[i]();
+            }
           }
         })
 
@@ -1333,7 +2111,7 @@ struct ReaderPage {
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
+          .backgroundColor(this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY)
         }
 
         if (this.errorText.length > 0) {
@@ -1343,6 +2121,13 @@ struct ReaderPage {
               .fontColor('#B86B4B')
               .textAlign(TextAlign.Center)
               .padding({ left: 24, right: 24 })
+            if (this.lastFilePath.length > 0) {
+              Button('重试排版')
+                .fontSize(13)
+                .onClick(() => {
+                  this.retryCurrentBook();
+                })
+            }
             Button('返回书架')
               .fontSize(13)
               .onClick(() => {
@@ -1352,7 +2137,11 @@ struct ReaderPage {
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
+          .backgroundColor(this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY)
+        }
+
+        if (this.isScrollMode() && !this.isLoading && this.errorText.length === 0) {
+          this.scrollReader()
         }
 
         // 菜单收起时铺一层全屏透明点击区：Transparent 模式自身响应点击但不阻塞下层
@@ -1364,38 +2153,29 @@ struct ReaderPage {
             .backgroundColor(Color.Transparent)
             .hitTestBehavior(HitTestMode.Transparent)
             .onClick(() => {
-              this.showMenu = true;
+              this.setMenuVisible(true);
             })
         }
 
-        if (this.showMenu) {
-          Column() {
-            Column()
-              .width('100%')
-              .layoutWeight(1)
-              .backgroundColor(Color.Transparent)
-              .hitTestBehavior(HitTestMode.Block)
-              .onClick(() => {
-                this.closeMenu();
-              })
+        // 顶栏 / 底栏常驻，只用透明度显隐：沉浸材质不用每次打开重建，避免材质首帧闪出浅色底
+        Column() {
+          Column()
+            .width('100%')
+            .layoutWeight(1)
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.closeMenu();
+            })
 
-            if (this.panelMode === 'catalog') {
-              this.catalogPanel()
-            }
-            if (this.panelMode === 'settings') {
-              this.settingPanel()
-            }
-            if (this.panelMode === 'voice') {
-              this.voicePanel()
-            }
-            if (this.panelMode === 'search') {
-              this.searchPanel()
-            }
+          Column() {
             this.readerBar()
           }
-          .width('100%')
-          .height('100%')
+          .opacity(this.showMenu ? 1 : 0)
+          .translate({ y: this.showMenu ? 0 : 36 })
         }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(this.showMenu ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
 
         if (this.ttsActive && !this.showMenu) {
           Row({ space: 10 }) {
@@ -1441,14 +2221,14 @@ struct ReaderPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
+      .backgroundColor(this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY)
     }
-    .title(this.readerTopBar(), { barStyle: BarStyle.STACK })
-    .titleMode(NavigationTitleMode.Full)
+    // STACK 叠加于内容区上方，显隐标题栏不会挤压/下移正文；高度含状态栏，玻璃覆盖状态栏且按钮在状态栏下方
+    .title({ builder: this.readerTopBar(), height: 56 + this.statusBarVp }, { barStyle: BarStyle.STACK })
     .hideBackButton(true)
-    .hideTitleBar(!this.showMenu)
+    .hideTitleBar(false)
     .width('100%')
     .height('100%')
-    .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
+    .backgroundColor(this.nightMode ? THEME_BG_NIGHT : THEME_BG_DAY)
   }
 }

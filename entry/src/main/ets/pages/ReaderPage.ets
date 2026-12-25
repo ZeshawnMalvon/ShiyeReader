@@ -840,7 +840,7 @@ struct ReaderPage {
       return active ? $r('app.media.ic_reader_search_on')
         : (this.nightMode ? $r('app.media.ic_reader_search_dark') : $r('app.media.ic_reader_search'));
     }
-    if (key === 'tts') {
+    if (key === 'tts' || key === 'voice') {
       return active ? $r('app.media.ic_reader_tts_on')
         : (this.nightMode ? $r('app.media.ic_reader_tts_dark') : $r('app.media.ic_reader_tts'));
     }
@@ -852,8 +852,7 @@ struct ReaderPage {
     return active ? '#B86B4B' : this.textColor();
   }
 
-  private toggleToolPanel(index: number): void {
-    const key: string = index === 0 ? 'catalog' : (index === 1 ? 'search' : (index === 2 ? 'voice' : 'settings'));
+  private toggleToolPanel(key: string): void {
     this.panelMode = this.panelMode === key ? 'none' : key;
   }
 
@@ -1205,7 +1204,7 @@ struct ReaderPage {
   }
 
   @Builder
-  toolItem(index: number, key: string, label: string): void {
+  toolItem(key: string, label: string): void {
     Column({ space: 3 }) {
       Image(this.toolIcon(key, this.panelMode === key))
         .width(22)
@@ -1215,67 +1214,43 @@ struct ReaderPage {
         .fontSize(11)
         .fontColor(this.toolColor(this.panelMode === key))
     }
-    .width('100%')
+    .layoutWeight(1)
     .height(64)
     .justifyContent(FlexAlign.Center)
+    .onClick(() => {
+      this.toggleToolPanel(key);
+    })
+  }
+
+  /** 沉浸光感玻璃背板：ImmersiveMaterial 在高/中算力设备上生效，低算力或未支持时退回模糊+半透明底色 */
+  private glassMaterial(): uiMaterial.ImmersiveMaterial {
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THIN,
+      colorInvert: true,
+      interactive: true,
+      lightEffect: {}
+    });
   }
 
   @Builder
   readerBar(): void {
-    Tabs({ barPosition: BarPosition.End }) {
-      TabContent() {
-        Column() {
-        }
-        .width('100%')
-        .height('100%')
+    Column() {
+      Row() {
+        this.toolItem('catalog', '目录')
+        this.toolItem('search', '搜索')
+        this.toolItem('voice', '听书')
+        this.toolItem('settings', '设置')
       }
-      .tabBar(this.toolItem(0, 'catalog', '目录'))
-
-      TabContent() {
-        Column() {
-        }
-        .width('100%')
-        .height('100%')
-      }
-      .tabBar(this.toolItem(1, 'search', '搜索'))
-
-      TabContent() {
-        Column() {
-        }
-        .width('100%')
-        .height('100%')
-      }
-      .tabBar(this.toolItem(2, 'tts', '听书'))
-
-      TabContent() {
-        Column() {
-        }
-        .width('100%')
-        .height('100%')
-      }
-      .tabBar(this.toolItem(3, 'settings', '设置'))
+      .width('100%')
+      .height(64)
+      .borderRadius(24)
+      .backgroundColor(this.nightMode ? '#991C1C1E' : '#B3FFFFFF')
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+      .systemMaterial(this.glassMaterial())
+      .hitTestBehavior(HitTestMode.Block)
     }
     .width('100%')
-    .height(80)
-    .backgroundColor(Color.Transparent)
-    .barHeight(64)
-    .barOverlap(true)
-    .barBackgroundColor(Color.Transparent)
-    .scrollable(false)
-    .barFloatingStyle({
-      adaptToHandedness: false,
-      barBottomMargin: 16,
-      maskHeight: 0,
-      systemMaterial: new uiMaterial.ImmersiveMaterial({
-        style: uiMaterial.ImmersiveStyle.THIN,
-        colorInvert: true,
-        interactive: true,
-        lightEffect: {}
-      })
-    })
-    .onTabBarClick((index: number) => {
-      this.toggleToolPanel(index);
-    })
+    .padding({ left: 16, right: 16, bottom: 16 })
   }
 
   build() {
@@ -1380,20 +1355,21 @@ struct ReaderPage {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .width('100%')
-          .padding({ left: 10, right: 14 })
+          .height(48)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(24)
+          .backgroundColor(this.nightMode ? '#991C1C1E' : '#B3FFFFFF')
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+          .systemMaterial(this.glassMaterial())
+          .hitTestBehavior(HitTestMode.Default)
         }
       }
       .width('100%')
-      .height(this.showMenu ? 56 : 44)
+      .height(this.showMenu ? 72 : 44)
       // Stack 内子组件默认居中，必须用 position 钉在顶部；align 只影响自身内容对齐
       .position({ top: 0, left: 0 })
-      .backgroundColor(this.showMenu ? this.panelBg() : 'transparent')
-      .systemMaterial(this.showMenu ? new uiMaterial.ImmersiveMaterial({
-        style: uiMaterial.ImmersiveStyle.THIN,
-        colorInvert: true,
-        interactive: true,
-        lightEffect: {}
-      }) : undefined)
+      .padding({ top: 12, left: 16, right: 16 })
+      .backgroundColor(Color.Transparent)
       // 收起态是空透明容器，默认命中测试可能跳过；显式 Block 保证顶部区域点得中
       .hitTestBehavior(this.showMenu ? HitTestMode.Default : HitTestMode.Block)
       .onClick(() => {

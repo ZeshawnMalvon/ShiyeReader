@@ -125,7 +125,7 @@ export struct ExplorePage {
   build() {
     Column() {
       Row() {
-        Text('书源搜索')
+        Text('发现')
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))

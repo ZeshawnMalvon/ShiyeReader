@@ -46,7 +46,7 @@ struct Index {
           .width('100%')
           .height('100%')
           .padding({ bottom: 104 })
-        }.tabBar(this.tabItem(1, '书源'))
+        }.tabBar(this.tabItem(1, '发现'))
 
         TabContent() {
           Column() {

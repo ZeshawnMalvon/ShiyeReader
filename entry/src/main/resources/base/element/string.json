@@ -5,7 +5,7 @@
     { "name": "EntryAbility_label", "value": "拾页" },
     { "name": "internet_permission_reason", "value": "用于在线书源搜索与章节正文获取" },
     { "name": "tab_shelf", "value": "书架" },
-    { "name": "tab_explore", "value": "书源" },
+    { "name": "tab_explore", "value": "发现" },
     { "name": "tab_settings", "value": "设置" },
     { "name": "import_book", "value": "导入书籍" },
     { "name": "empty_shelf", "value": "书架还是空的，导入一本 TXT 或 EPUB 开始阅读" },

@@ -1,12 +1,17 @@
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { BookStore } from '../common/BookStore';
+import { CrashEntry, CrashLog } from '../common/CrashLog';
 import { SourceManager } from '../components/SourceManager';
 import { defaultReaderSettings, ReaderSettings } from '../model/Book';
 
 @Component
 export struct SettingsPage {
-  @State subPage: string = 'none'; // none | sources | reading | preferences
+  @State subPage: string = 'none'; // none | sources | reading | preferences | crash
   @State settings: ReaderSettings = defaultReaderSettings();
   @State prefMessage: string = '';
+  @State crashEntries: CrashEntry[] = [];
+  @State crashMessage: string = '';
+  @State crashExpanded: number = -1;
 
   aboutToAppear(): void {
     this.loadSettings();
@@ -61,6 +66,35 @@ export struct SettingsPage {
     this.prefMessage = '已恢复默认阅读设置';
   }
 
+  private loadCrashLog(): void {
+    this.crashEntries = CrashLog.list();
+    this.crashMessage = '';
+    this.crashExpanded = -1;
+  }
+
+  private copyCrashLog(): void {
+    if (this.crashEntries.length === 0) {
+      return;
+    }
+    try {
+      const text: string = CrashLog.toText(this.crashEntries);
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.crashMessage = `已复制 ${this.crashEntries.length} 条日志到剪贴板`;
+      }).catch((err: BusinessError) => {
+        this.crashMessage = '复制失败';
+      });
+    } catch (err) {
+      this.crashMessage = '复制失败';
+    }
+  }
+
+  private clearCrashLog(): void {
+    CrashLog.clear();
+    this.loadCrashLog();
+    this.crashMessage = '已清空崩溃日志';
+  }
+
   private async clearCache(): Promise<void> {
     try {
       const count: number = await BookStore.clearOnlineChapterCache();
@@ -97,6 +131,9 @@ export struct SettingsPage {
     .backgroundColor($r('app.color.surface'))
     .onClick(() => {
       this.subPage = target;
+      if (target === 'crash') {
+        this.loadCrashLog();
+      }
     })
   }
 
@@ -319,6 +356,118 @@ export struct SettingsPage {
     .padding({ left: 20, right: 20 })
   }
 
+  @Builder
+  crashItem(item: CrashEntry, index: number): void {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Text(item.source)
+          .fontSize(11)
+          .fontColor($r('app.color.accent'))
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(4)
+          .backgroundColor($r('app.color.divider'))
+        Text(item.time)
+          .fontSize(11)
+          .fontColor($r('app.color.text_secondary'))
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text(item.message)
+        .fontSize(13)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .lineHeight(19)
+
+      if (item.stack.length > 0) {
+        Text(item.stack)
+          .fontSize(11)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .lineHeight(16)
+          .maxLines(this.crashExpanded === index ? 60 : 4)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.crashExpanded === index ? '收起堆栈' : '展开堆栈')
+          .fontSize(11)
+          .fontColor($r('app.color.primary'))
+          .onClick(() => {
+            this.crashExpanded = this.crashExpanded === index ? -1 : index;
+          })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .borderRadius(10)
+    .backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
+  crashLogPage(): void {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Button('复制全部')
+          .fontSize(13)
+          .height(34)
+          .backgroundColor($r('app.color.primary'))
+          .enabled(this.crashEntries.length > 0)
+          .onClick(() => {
+            this.copyCrashLog();
+          })
+        Button('清空')
+          .fontSize(13)
+          .height(34)
+          .backgroundColor($r('app.color.divider'))
+          .fontColor($r('app.color.text_primary'))
+          .enabled(this.crashEntries.length > 0)
+          .onClick(() => {
+            this.clearCrashLog();
+          })
+        Blank()
+        Text(`${this.crashEntries.length} 条`)
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+      }
+      .width('100%')
+
+      if (this.crashMessage.length > 0) {
+        Text(this.crashMessage)
+          .fontSize(12)
+          .fontColor($r('app.color.accent'))
+          .alignSelf(ItemAlign.Start)
+      }
+
+      if (this.crashEntries.length === 0) {
+        Column({ space: 8 }) {
+          Text('暂无崩溃日志')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+          Text('应用捕获到未处理的运行时异常时会自动记录在这里。日志只保存在本机应用沙箱内，不会上传；记录过多时仅保留最近 40 条。')
+            .fontSize(11)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(16)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.surface'))
+      } else {
+        ForEach(this.crashEntries, (item: CrashEntry, index: number) => {
+          this.crashItem(item, index)
+        }, (item: CrashEntry, index: number) => `${item.time}-${index}-${item.message}`)
+      }
+
+      Text('「应用崩溃」来自系统异常回调，若进程被直接终止（如原生崩溃）可能来不及写入记录；「启动失败」来自初始化阶段的显式捕获。')
+        .fontSize(11)
+        .lineHeight(17)
+        .fontColor($r('app.color.text_secondary'))
+        .padding({ left: 4, right: 4, bottom: 24 })
+    }
+    .padding({ left: 20, right: 20 })
+  }
+
   build() {
     Column() {
       if (this.subPage === 'none') {
@@ -334,6 +483,7 @@ export struct SettingsPage {
             this.entryItem('书源管理', '导入 Legado 书源、启停与规则兼容性说明', 'sources')
             this.entryItem('阅读设置', '默认字号、行距、夜间模式与翻页方式', 'reading')
             this.entryItem('偏好设置', '缓存清理、恢复默认与关于', 'preferences')
+            this.entryItem('崩溃日志', '查看捕获到的运行时异常与堆栈，便于排查闪退', 'crash')
           }
           .padding({ left: 20, right: 20, bottom: 24 })
         }
@@ -350,10 +500,17 @@ export struct SettingsPage {
         }
         .layoutWeight(1)
         .width('100%')
-      } else {
+      } else if (this.subPage === 'preferences') {
         this.subHeader('偏好设置')
         Scroll() {
           this.preferenceSettings()
+        }
+        .layoutWeight(1)
+        .width('100%')
+      } else {
+        this.subHeader('崩溃日志')
+        Scroll() {
+          this.crashLogPage()
         }
         .layoutWeight(1)
         .width('100%')

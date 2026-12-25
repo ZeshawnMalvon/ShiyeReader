@@ -1370,8 +1370,15 @@ struct ReaderPage {
       }
       .width('100%')
       .height(this.showMenu ? 56 : 44)
+      // Stack 内子组件默认居中，必须用 position 钉在顶部；align 只影响自身内容对齐
+      .position({ top: 0, left: 0 })
       .backgroundColor(this.showMenu ? this.panelBg() : 'transparent')
-      .align(Alignment.Top)
+      .systemMaterial(this.showMenu ? new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.THIN,
+        colorInvert: true,
+        interactive: true,
+        lightEffect: {}
+      }) : undefined)
       .onClick(() => {
         this.showMenu = !this.showMenu;
         if (!this.showMenu) {

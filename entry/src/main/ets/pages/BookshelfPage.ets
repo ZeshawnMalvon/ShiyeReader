@@ -9,6 +9,8 @@ export struct BookshelfPage {
   @StorageLink('booksVersion') @Watch('reloadBooks') booksVersion: number = 0;
   @State books: BookItem[] = [];
   @State isImporting: boolean = false;
+  // 封面加载失败的书籍 id，失败后回退到纯色封面
+  @State failedCovers: string[] = [];
 
   aboutToAppear(): void {
     this.reloadBooks();
@@ -41,6 +43,17 @@ export struct BookshelfPage {
     } finally {
       this.isImporting = false;
     }
+  }
+
+  private coverSrc(book: BookItem): string {
+    const raw: string = book.coverUrl ?? '';
+    if (raw.length === 0) {
+      return '';
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('file://')) {
+      return raw;
+    }
+    return `file://${raw}`;
   }
 
   private openBook(book: BookItem): void {
@@ -92,6 +105,17 @@ export struct BookshelfPage {
         .height('100%')
         .justifyContent(FlexAlign.Start)
         .padding({ top: 14 })
+
+        if (this.coverSrc(book).length > 0 && this.failedCovers.indexOf(book.id) < 0) {
+          Image(this.coverSrc(book))
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .borderRadius(8)
+            .onError(() => {
+              this.failedCovers = this.failedCovers.concat([book.id]);
+            })
+        }
       }
       .width('100%')
       .height(158)

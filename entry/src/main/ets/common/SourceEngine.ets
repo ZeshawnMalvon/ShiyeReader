@@ -202,12 +202,17 @@ export class SourceEngine {
       if (title.length === 0 || bookUrl.length === 0) {
         continue;
       }
+      const coverRule: string = source.ruleSearch.coverUrl ?? '';
+      const coverRaw: string = coverRule.trim().length > 0
+        ? SourceEngine.first(LegadoRule.evalField(coverRule, itemInput, vars)).trim()
+        : '';
       results.push({
         title: LegadoDom.stripTags(title).trim(),
         author: LegadoDom.stripTags(author).trim(),
         catalogUrl: SourceEngine.resolveUrl(fetched.url, bookUrl),
         sourceId: source.id,
-        sourceName: source.bookSourceName
+        sourceName: source.bookSourceName,
+        coverUrl: coverRaw.length > 0 ? SourceEngine.resolveUrl(fetched.url, coverRaw) : ''
       });
     }
     return results;

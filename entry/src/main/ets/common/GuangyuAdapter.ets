@@ -67,6 +67,7 @@ interface GySearchItem {
   toc_url?: string;
   book_name?: string;
   author?: string;
+  thumb_url?: string;
 }
 
 interface GySearchResp {
@@ -296,10 +297,29 @@ export class GuangyuAdapter {
         author: (item.author ?? '').trim(),
         catalogUrl: BOOK_URI_PREFIX + encodeURIComponent(JSON.stringify(ref)),
         sourceId: source.id,
-        sourceName: `${source.bookSourceName} · ${src}`
+        sourceName: `${source.bookSourceName} · ${src}`,
+        coverUrl: GuangyuAdapter.normalizeCover(item.thumb_url)
       });
     }
     return results;
+  }
+
+  /** 封面可能为空、协议相对或站内相对路径，统一成可加载的绝对地址 */
+  private static normalizeCover(raw: string | undefined): string {
+    const url: string = (raw ?? '').trim();
+    if (url.length === 0) {
+      return '';
+    }
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return url;
+    }
+    if (url.startsWith('//')) {
+      return `https:${url}`;
+    }
+    if (url.startsWith('/')) {
+      return `${GY_HOSTS[0]}${url}`;
+    }
+    return `${GY_HOSTS[0]}/${url}`;
   }
 
   private static parseBookRef(uri: string): GyBookRef {

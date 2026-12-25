@@ -491,11 +491,32 @@ struct ReaderPage {
       this.controller.setPageConfig(this.readerSetting);
       this.controller.registerBookParser(this.parser);
       await this.controller.startPlay(spineIndex, domPos);
+      this.captureLocalCover();
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : '排版引擎加载失败';
       this.errorText = msg;
       this.isLoading = false;
       hilog.error(0x0000, TAG, 'openFile failed: %{public}s', msg);
+    }
+  }
+
+  /** 本地 EPUB 等格式的书封由 Reader Kit 解析，首次打开后回填到书架数据 */
+  private async captureLocalCover(): Promise<void> {
+    if (this.parser === null || this.book === null || this.book.sourceType !== BookSourceType.LOCAL) {
+      return;
+    }
+    try {
+      const info: bookParser.BookInfo = this.parser.getBookInfo();
+      const cover: string = info !== undefined && info !== null && typeof info.bookCoverImage === 'string'
+        ? info.bookCoverImage : '';
+      if (cover.length === 0 || this.book.coverUrl === cover) {
+        return;
+      }
+      this.book.coverUrl = cover;
+      await BookStore.saveBook(this.book);
+      AppStorage.setOrCreate('booksVersion', (AppStorage.get<number>('booksVersion') ?? 0) + 1);
+    } catch (err) {
+      hilog.warn(0x0000, TAG, 'capture local cover failed');
     }
   }
 

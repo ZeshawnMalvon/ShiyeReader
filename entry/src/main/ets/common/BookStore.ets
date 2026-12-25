@@ -4,6 +4,7 @@ import { util } from '@kit.ArkTS';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { bookParser } from '@kit.ReaderKit';
 import {
   BookItem, BookSource, BookSourceType, ChapterItem, COVER_COLORS,
   LegadoRuleBookInfo, LegadoRuleContent, LegadoRuleSearch, LegadoRuleToc,
@@ -87,11 +88,26 @@ export class BookStore {
 
   static async ensureBookDir(context: common.UIAbilityContext, bookId: string): Promise<string> {
     const dir: string = BookStore.bookDir(context, bookId);
+    // mkdirSync 在目录已存在时会抛 13900015 File exists，因此先判断再创建，保证可重复调用
     try {
-      fs.mkdirSync(dir, true);
+      if (!fs.accessSync(dir)) {
+        const parent: string = `${context.filesDir}/books`;
+        if (!fs.accessSync(parent)) {
+          fs.mkdirSync(parent, true);
+        }
+        fs.mkdirSync(dir, true);
+      }
     } catch (err) {
-      hilog.error(0x0000, TAG, 'ensureBookDir failed: %{public}s', JSON.stringify(err));
-      throw new Error('创建书籍目录失败');
+      let exists: boolean = false;
+      try {
+        exists = fs.accessSync(dir);
+      } catch (checkErr) {
+        exists = false;
+      }
+      if (!exists) {
+        hilog.error(0x0000, TAG, 'ensureBookDir failed: %{public}s', JSON.stringify(err));
+        throw new Error('创建书籍目录失败');
+      }
     }
     return dir;
   }
@@ -644,6 +660,19 @@ export class BookStore {
     } else {
       await BookStore.copyFile(uri, dest);
     }
+    let coverPath: string = '';
+    if (ext !== 'txt') {
+      // 尝试读取内嵌封面，失败不影响导入；未读到时会在首次打开时再试
+      try {
+        const handler: bookParser.BookParserHandler = await bookParser.getDefaultHandler(dest);
+        const info: bookParser.BookInfo = handler.getBookInfo();
+        if (info !== undefined && info !== null && typeof info.bookCoverImage === 'string') {
+          coverPath = info.bookCoverImage;
+        }
+      } catch (err) {
+        hilog.warn(0x0000, TAG, 'read local cover failed');
+      }
+    }
     const now: number = Date.now();
     const book: BookItem = {
       id: id,
@@ -659,7 +688,8 @@ export class BookStore {
       sourceId: '',
       catalogUrl: '',
       chapters: [],
-      coverColor: COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)]
+      coverColor: COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)],
+      coverUrl: coverPath
     };
     return book;
   }
@@ -927,7 +957,8 @@ export class BookStore {
     author: string,
     sourceId: string,
     catalogUrl: string,
-    chapters: ChapterItem[]
+    chapters: ChapterItem[],
+    coverUrl: string
   ): Promise<BookItem> {
     const context: common.UIAbilityContext = BookStore.requireContext();
     const id: string = createBookId();
@@ -947,7 +978,8 @@ export class BookStore {
       sourceId: sourceId,
       catalogUrl: catalogUrl,
       chapters: chapters,
-      coverColor: COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)]
+      coverColor: COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)],
+      coverUrl: coverUrl
     };
     await BookStore.saveBook(book);
     return book;

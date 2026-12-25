@@ -31,6 +31,8 @@ export interface BookItem {
   catalogUrl: string;
   chapters: ChapterItem[];
   coverColor: string;
+  /** 封面：在线书为图片 URL，本地书为解析出的封面文件路径；为空时书架显示色块 */
+  coverUrl?: string;
 }
 
 export interface ReaderSettings {
@@ -123,6 +125,7 @@ export interface SearchResult {
   catalogUrl: string;
   sourceId: string;
   sourceName: string;
+  coverUrl?: string;
 }
 
 export interface SourceImportResult {

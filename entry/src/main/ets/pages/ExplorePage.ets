@@ -110,7 +110,8 @@ export struct ExplorePage {
         result.author,
         source.id,
         result.catalogUrl,
-        chapters
+        chapters,
+        result.coverUrl ?? ''
       );
       AppStorage.setOrCreate('booksVersion', (AppStorage.get<number>('booksVersion') ?? 0) + 1);
       this.getUIContext().getPromptAction().showToast({ message: `《${book.title}》已加入书架` });

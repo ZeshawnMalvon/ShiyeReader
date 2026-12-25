@@ -1214,7 +1214,7 @@ struct ReaderPage {
         .fontSize(11)
         .fontColor(this.toolColor(this.panelMode === key))
     }
-    .layoutWeight(1)
+    .width('100%')
     .height(64)
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
@@ -1222,7 +1222,7 @@ struct ReaderPage {
     })
   }
 
-  /** 沉浸光感玻璃背板：ImmersiveMaterial 在高/中算力设备上生效，低算力或未支持时退回模糊+半透明底色 */
+  /** 沉浸光感只在 Navigation 标题栏 / 横向 Tabs 底部 TabBar 等系统范围内生效 */
   private glassMaterial(): uiMaterial.ImmersiveMaterial {
     return new uiMaterial.ImmersiveMaterial({
       style: uiMaterial.ImmersiveStyle.THIN,
@@ -1232,195 +1232,221 @@ struct ReaderPage {
     });
   }
 
+  /** 顶栏置于 Navigation 标题栏内，沉浸光感才会生效 */
   @Builder
-  readerBar(): void {
-    Column() {
-      Row() {
-        this.toolItem('catalog', '目录')
-        this.toolItem('search', '搜索')
-        this.toolItem('voice', '听书')
-        this.toolItem('settings', '设置')
-      }
-      .width('100%')
-      .height(64)
-      .borderRadius(24)
-      .backgroundColor(this.nightMode ? '#991C1C1E' : '#B3FFFFFF')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-      .systemMaterial(this.glassMaterial())
-      .hitTestBehavior(HitTestMode.Block)
+  readerTopBar(): void {
+    Row({ space: 10 }) {
+      Button('< 书架')
+        .fontSize(12)
+        .height(30)
+        .backgroundColor('transparent')
+        .fontColor(this.textColor())
+        .onClick(() => {
+          this.getUIContext().getRouter().back();
+        })
+      Text(this.bookTitle)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.textColor())
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, bottom: 16 })
+    .height(48)
+    .padding({ left: 16, right: 16 })
+    .borderRadius(24)
+    .backgroundColor(Color.Transparent)
+    .systemMaterial(this.glassMaterial())
+    .onClick(() => {
+      this.closeMenu();
+    })
+  }
+
+  /** 底栏置于横向 Tabs(BarPosition.End) 的悬浮 TabBar 内，沉浸光感才会生效 */
+  @Builder
+  readerBar(): void {
+    Tabs({ barPosition: BarPosition.End }) {
+      TabContent() {
+        Column() {
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .tabBar(this.toolItem('catalog', '目录'))
+
+      TabContent() {
+        Column() {
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .tabBar(this.toolItem('search', '搜索'))
+
+      TabContent() {
+        Column() {
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .tabBar(this.toolItem('voice', '听书'))
+
+      TabContent() {
+        Column() {
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .tabBar(this.toolItem('settings', '设置'))
+    }
+    .width('100%')
+    .height(96)
+    .backgroundColor(Color.Transparent)
+    .barHeight(64)
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .scrollable(false)
+    .barFloatingStyle({
+      adaptToHandedness: false,
+      barBottomMargin: 16,
+      maskHeight: 0,
+      systemMaterial: this.glassMaterial()
+    })
   }
 
   build() {
-    Stack() {
-      ReadPageComponent({
-        controller: this.controller,
-        readerCallback: (err: BusinessError, data: readerCore.ReaderComponentController) => {
-          this.controller = data;
-        }
-      })
+    Navigation() {
+      Stack() {
+        ReadPageComponent({
+          controller: this.controller,
+          readerCallback: (err: BusinessError, data: readerCore.ReaderComponentController) => {
+            this.controller = data;
+          }
+        })
 
-      if (this.isLoading) {
-        Column() {
-          Text('排版中...')
-            .fontSize(14)
-            .fontColor('#7A746B')
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
-      }
-
-      if (this.errorText.length > 0) {
-        Column({ space: 10 }) {
-          Text(this.errorText)
-            .fontSize(14)
-            .fontColor('#B86B4B')
-            .textAlign(TextAlign.Center)
-            .padding({ left: 24, right: 24 })
-          Button('返回书架')
-            .fontSize(13)
-            .onClick(() => {
-              this.getUIContext().getRouter().back();
-            })
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
-      }
-
-      // 菜单收起时铺一层全屏透明点击区：Transparent 模式自身响应点击但不阻塞下层
-      // ReadPageComponent 的翻页手势；点击正文任意位置都能唤出顶栏与底栏
-      if (!this.showMenu) {
-        Column()
+        if (this.isLoading) {
+          Column() {
+            Text('排版中...')
+              .fontSize(14)
+              .fontColor('#7A746B')
+          }
           .width('100%')
           .height('100%')
-          .backgroundColor(Color.Transparent)
-          .hitTestBehavior(HitTestMode.Transparent)
-          .onClick(() => {
-            this.showMenu = true;
-          })
-      }
-
-      if (this.showMenu) {
-        Column() {
-          Column()
-            .width('100%')
-            .layoutWeight(1)
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.Block)
-            .onClick(() => {
-              this.closeMenu();
-            })
-
-          if (this.panelMode === 'catalog') {
-            this.catalogPanel()
-          }
-          if (this.panelMode === 'settings') {
-            this.settingPanel()
-          }
-          if (this.panelMode === 'voice') {
-            this.voicePanel()
-          }
-          if (this.panelMode === 'search') {
-            this.searchPanel()
-          }
-          this.readerBar()
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
         }
-        .width('100%')
-        .height('100%')
-      }
 
-      Column() {
-        if (this.showMenu) {
-          Row({ space: 10 }) {
-            Button('< 书架')
-              .fontSize(12)
-              .height(30)
-              .backgroundColor('transparent')
-              .fontColor(this.textColor())
+        if (this.errorText.length > 0) {
+          Column({ space: 10 }) {
+            Text(this.errorText)
+              .fontSize(14)
+              .fontColor('#B86B4B')
+              .textAlign(TextAlign.Center)
+              .padding({ left: 24, right: 24 })
+            Button('返回书架')
+              .fontSize(13)
               .onClick(() => {
                 this.getUIContext().getRouter().back();
               })
-            Text(this.bookTitle)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.textColor())
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .width('100%')
-          .height(48)
-          .padding({ left: 14, right: 14 })
-          .borderRadius(24)
-          .backgroundColor(this.nightMode ? '#991C1C1E' : '#B3FFFFFF')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-          .systemMaterial(this.glassMaterial())
-          .hitTestBehavior(HitTestMode.Default)
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
+        }
+
+        // 菜单收起时铺一层全屏透明点击区：Transparent 模式自身响应点击但不阻塞下层
+        // ReadPageComponent 的翻页手势；点击正文任意位置都能唤出顶栏与底栏
+        if (!this.showMenu) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
+            .onClick(() => {
+              this.showMenu = true;
+            })
+        }
+
+        if (this.showMenu) {
+          Column() {
+            Column()
+              .width('100%')
+              .layoutWeight(1)
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.Block)
+              .onClick(() => {
+                this.closeMenu();
+              })
+
+            if (this.panelMode === 'catalog') {
+              this.catalogPanel()
+            }
+            if (this.panelMode === 'settings') {
+              this.settingPanel()
+            }
+            if (this.panelMode === 'voice') {
+              this.voicePanel()
+            }
+            if (this.panelMode === 'search') {
+              this.searchPanel()
+            }
+            this.readerBar()
+          }
+          .width('100%')
+          .height('100%')
+        }
+
+        if (this.ttsActive && !this.showMenu) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text(this.ttsLoading ? '正在加载下一章…' : (this.ttsPlaying ? '朗读中' : '朗读已暂停'))
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#3D5A4C')
+              Text(this.ttsPreview.length > 0 ? this.ttsPreview : `第 ${this.ttsProgress}/${this.ttsTotal} 段`)
+                .fontSize(10)
+                .fontColor('#7A746B')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Button(this.ttsPlaying ? '暂停' : '继续')
+              .fontSize(12)
+              .height(32)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor('#3D5A4C')
+              .fontColor('#FFFFFF')
+              .enabled(!this.ttsLoading)
+              .onClick(() => {
+                this.toggleTts();
+              })
+            Button('停止')
+              .fontSize(12)
+              .height(32)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor('#E5DFD4')
+              .fontColor('#24221F')
+              .onClick(() => {
+                this.stopTts();
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+          .backgroundColor(this.panelBg())
+          .position({ bottom: 0, left: 0 })
         }
       }
       .width('100%')
-      .height(this.showMenu ? 72 : 44)
-      // Stack 内子组件默认居中，必须用 position 钉在顶部；align 只影响自身内容对齐
-      .position({ top: 0, left: 0 })
-      .padding({ top: 12, left: 16, right: 16 })
-      .backgroundColor(Color.Transparent)
-      // 收起态是空透明容器，默认命中测试可能跳过；显式 Block 保证顶部区域点得中
-      .hitTestBehavior(this.showMenu ? HitTestMode.Default : HitTestMode.Block)
-      .onClick(() => {
-        this.showMenu = !this.showMenu;
-        if (!this.showMenu) {
-          this.panelMode = 'none';
-        }
-      })
-
-      if (this.ttsActive && !this.showMenu) {
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(this.ttsLoading ? '正在加载下一章…' : (this.ttsPlaying ? '朗读中' : '朗读已暂停'))
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#3D5A4C')
-            Text(this.ttsPreview.length > 0 ? this.ttsPreview : `第 ${this.ttsProgress}/${this.ttsTotal} 段`)
-              .fontSize(10)
-              .fontColor('#7A746B')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          Button(this.ttsPlaying ? '暂停' : '继续')
-            .fontSize(12)
-            .height(32)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor('#3D5A4C')
-            .fontColor('#FFFFFF')
-            .enabled(!this.ttsLoading)
-            .onClick(() => {
-              this.toggleTts();
-            })
-          Button('停止')
-            .fontSize(12)
-            .height(32)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor('#E5DFD4')
-            .fontColor('#24221F')
-            .onClick(() => {
-              this.stopTts();
-            })
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 10 })
-        .backgroundColor(this.panelBg())
-        .position({ bottom: 0, left: 0 })
-      }
+      .height('100%')
+      .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
     }
+    .title(this.readerTopBar(), { barStyle: BarStyle.STACK })
+    .titleMode(NavigationTitleMode.Full)
+    .hideBackButton(true)
+    .hideTitleBar(!this.showMenu)
     .width('100%')
     .height('100%')
     .backgroundColor(this.nightMode ? '#1C1C1E' : '#F5EFE3')
